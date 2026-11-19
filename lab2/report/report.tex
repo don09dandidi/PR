@@ -1,0 +1,715 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+    \usepackage[utf8]{inputenc}
+    \usepackage[T1]{fontenc}
+    \usepackage{lmodern}
+\else
+    \usepackage{fontspec} % XeLaTeX / LuaLaTeX: Latin Modern with ș, ă
+\fi
+\usepackage[margin=2.5cm,headheight=14.5pt]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{pgfplots}
+\usepackage{subcaption}
+\usepackage{microtype}
+\usepackage{tabularx}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\pgfplotsset{compat=1.18}
+\emergencystretch=3em % long \texttt names: stretch spaces instead of overflowing
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    filecolor=black,
+    urlcolor=blue,
+    pdftitle={Laboratory Work No. 2: A Coffee Shop Server},
+    pdfauthor={Strunga Daniel-Ioan}
+}
+
+% Running header and footer
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Laboratory Work No. 2 --- Network Programming}
+\rhead{Strunga Daniel-Ioan}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+% Code listing configuration
+\definecolor{codebg}{RGB}{250, 250, 250}
+\definecolor{commentgreen}{RGB}{46, 139, 87}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{lightgray},
+    commentstyle=\color{commentgreen}\itshape,
+    keywordstyle=\bfseries\color{blue},
+    showstringspaces=false,
+    tabsize=4,
+    columns=fullflexible,
+    keepspaces=true
+}
+\lstdefinestyle{log}{basicstyle=\ttfamily\scriptsize, language={}, breaklines=true}
+
+\begin{document}
+
+% =========================================================================
+% TITLE PAGE
+% =========================================================================
+\begin{titlepage}
+\begin{center}
+    \vspace*{0.5cm}
+    {\Large \textbf{TECHNICAL UNIVERSITY OF MOLDOVA}}\\[0.2cm]
+    {\large Faculty of Computers, Informatics and Microelectronics}\\[0.15cm]
+    {\large Department of Software Engineering and Automatics}\\[1.5cm]
+
+    \includegraphics[width=4.5cm]{figures/utm_logo.png}\\[1.8cm]
+
+    {\LARGE \textbf{LABORATORY WORK NO. 2}}\\[0.4cm]
+    {\Large \textbf{A Coffee Shop Server: TCP Sockets,}}\\[0.2cm]
+    {\Large \textbf{Worker Threads and Shared State}}\\[0.5cm]
+    {\large Course: Network Programming}\\[3.5cm]
+
+    \begin{minipage}{0.48\textwidth}
+        \textbf{Author:}\\
+        Daniel-Ioan \textsc{Strunga}\\
+        Student of group: FAF-242
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.48\textwidth}
+        \begin{flushright}
+            \textbf{Verified by:}\\
+            Lecturer / Supervisor\\
+            Ernest \textsc{Bîtca}
+        \end{flushright}
+    \end{minipage}
+
+    \vfill
+    {\large Chișinău --- 2026}
+\end{center}
+\end{titlepage}
+
+% =========================================================================
+% TABLE OF CONTENTS
+% =========================================================================
+\newpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\tableofcontents
+\newpage
+
+% =========================================================================
+% SECTION 1: INTRODUCTION AND OBJECTIVES
+% =========================================================================
+\section{Introduction and Laboratory Objectives}
+
+A network server has to talk to many clients at once, share data between them without corrupting it, and stay available when some of them misbehave or disappear. This laboratory work builds such a server for a coffee shop directly on top of TCP sockets: clients order products, the server takes them from a shared stock, prepares the orders with a fixed number of workers and tells every client when its order is ready; a provider brings new products.
+
+The objectives of this laboratory work are:
+\begin{enumerate}
+    \item \textbf{Use the socket API directly}: \texttt{socket}, \texttt{bind}, \texttt{listen}, \texttt{accept}, \texttt{connect}, \texttt{send}, \texttt{recv} and \texttt{close} from the Python \texttt{socket} module, without \texttt{socketserver} or any HTTP, WebSocket, RPC or messaging library.
+    \item \textbf{Design an application protocol} over a byte stream: cut the received bytes into messages, and send messages both as answers and on the server's own initiative.
+    \item \textbf{Serve many clients at the same time} with one thread per connection, and prepare the orders with a fixed pool of worker threads fed by a FIFO queue (producer-consumer).
+    \item \textbf{Protect the shared state} (the stock, the queue, the orders, the sockets) against race conditions, and show experimentally what happens without the protection.
+    \item \textbf{Handle failures}: detect clients that disappear, cancel their orders and return the products to the stock, answer every invalid input with an error, and never let one connection crash or block the others.
+\end{enumerate}
+
+% =========================================================================
+% SECTION 2: HARDWARE AND ENVIRONMENT SPECIFICATIONS
+% =========================================================================
+\section{Hardware and Environment Specifications}
+
+All programs, tests and measurements were run on the laptop described in Table~\ref{tab:hardware}. The server, the clients and the provider ran on the same machine and communicated over the loopback interface (\texttt{127.0.0.1}); the server listens on all interfaces (\texttt{0.0.0.0}), so the same programs work between two computers of one network.
+
+\begin{table}[H]
+\centering
+\caption{System Hardware and Runtime Environment Specifications}
+\label{tab:hardware}
+\vspace{2mm}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Component} & \textbf{Specification / Value} \\
+\midrule
+\textbf{Host Device} & MacBook Air (arm64) \\
+\textbf{Processor (CPU)} & Apple M3 \\
+\textbf{Physical Cores} & 8 (4 performance + 4 efficiency) \\
+\textbf{Logical Processors} & 8 (no SMT) $\Rightarrow$ the server starts \textbf{8 workers} by default \\
+\textbf{System Memory (RAM)} & 24 GB unified memory \\
+\textbf{Operating System} & macOS 26.5.2 (build 25F84) \\
+\textbf{Language \& Runtime} & Python 3.14.6 (CPython), standard library only \\
+\textbf{Network} & TCP over loopback (\texttt{127.0.0.1}); IPv4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =========================================================================
+% SECTION 3: THEORETICAL BACKGROUND
+% =========================================================================
+\section{Theoretical Background}
+
+\subsection{TCP Sockets and the Client-Server Model}
+TCP offers a reliable, ordered, bidirectional \emph{byte stream} between two endpoints. A server creates a socket, \texttt{bind}s it to a port and calls \texttt{listen}; this \emph{listening socket} never carries data, it only queues incoming connection requests. Each call to \texttt{accept} takes one request from that queue and returns a \emph{new connected socket} dedicated to one client. A client creates a socket and calls \texttt{connect}; the operating system chooses a free local (ephemeral) port for it. One TCP connection is identified by the 4-tuple (client IP, client port, server IP, server port).
+
+\subsection{A Stream Has No Message Boundaries}
+TCP preserves the order of the bytes but not the boundaries of the \texttt{send} calls: the data of one \texttt{send} may arrive in several \texttt{recv} calls, and the data of several \texttt{send} calls may arrive in one \texttt{recv}. An application protocol therefore needs its own framing. The most common choices are a delimiter (for example a newline after every message) and a length prefix. This work uses a newline delimiter with a maximum message length.
+
+\subsection{End of a Connection}
+\begin{itemize}
+    \item \textbf{Orderly close}: when the peer closes its socket or its process ends, its operating system sends a FIN segment; \texttt{recv} then returns 0 bytes (end of stream).
+    \item \textbf{Reset}: when the connection is aborted (for example data arrives for a socket that no longer exists, or a socket is closed with unread data), an RST segment is sent and \texttt{recv}/\texttt{send} fail with ``connection reset by peer''.
+    \item \textbf{Silent loss}: when the network disappears (cable unplugged, Wi-Fi lost, machine powered off), nothing is sent at all. A side that only waits in \texttt{recv} would wait forever; TCP keepalive probes or a failed \texttt{send} reveal the loss after a timeout.
+\end{itemize}
+
+\subsection{Threads, Shared State and Race Conditions}
+Threads of one process share its memory. A \emph{race condition} occurs when the result depends on the interleaving of threads that access shared data, at least one of them writing. The typical form is \emph{check-then-act}: a thread checks a condition (``there is one croissant'') and acts on it (``take it''), but another thread changes the data between the check and the act. A \emph{mutual exclusion lock} makes the whole check-and-act sequence a critical section that only one thread executes at a time. In CPython the global interpreter lock (GIL) does not prevent such races: it protects the interpreter's own structures, but a thread can be switched out between any two bytecode instructions, in particular between the check and the act.
+
+\subsection{Producer-Consumer and Worker Pools}
+In the producer-consumer pattern, producers put work items into a queue and consumers take them out; the queue decouples the two and keeps the order of arrival (FIFO). A \emph{worker pool} is a fixed set of consumer threads: it bounds the number of items processed at once, independently of the number of producers.
+
+% =========================================================================
+% SECTION 4: SYSTEM ARCHITECTURE AND IMPLEMENTATION
+% =========================================================================
+\section{System Architecture and Implementation}
+
+The work consists of three Python modules and two helper scripts, all using only the standard library:
+
+\begin{table}[H]
+\centering
+\caption{Source files}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{File} & \textbf{Content} \\
+\midrule
+\texttt{server.py} & the server: listening socket, one thread per connection, worker pool, stock, orders, provider \\
+\texttt{client.py} & the interactive client and provider (one program, the role is a command-line parameter) \\
+\texttt{protocol.py} & shared by both: products and their times, limits, framing (\texttt{LineReader}), parsing of orders \\
+\texttt{test\_shop.py} & 19 end-to-end tests: a real server on a random port and real TCP clients \\
+\texttt{bench.py} & the measurements of Section~5 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Architecture Overview}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=0.9cm, font=\small, fill=white},
+    arr/.style={-{Stealth[length=2.2mm]}, thick},
+    node distance=0.6cm and 1.0cm]
+    \node[box, fill=gray!10] (main) {main thread\\\texttt{accept()}};
+    \node[box, right=1.4cm of main, yshift=1.1cm] (c1) {conn thread\\client A};
+    \node[box, below=0.25cm of c1] (c2) {conn thread\\client B};
+    \node[box, below=0.25cm of c2, fill=orange!10] (cp) {conn thread\\provider};
+    \node[box, right=1.6cm of c1, yshift=-0.2cm, minimum width=3.1cm, fill=blue!7] (q) {orders queue\\(FIFO, \texttt{queue.Queue})};
+    \node[box, right=1.4cm of q, yshift=0.55cm] (w1) {worker-1};
+    \node[box, below=0.2cm of w1] (w2) {worker-N};
+    \node[box, below=1.15cm of q, minimum width=3.1cm, fill=red!7] (st) {Stock\\(\texttt{Stock.\_lock})};
+    \draw[arr] (main) -- node[above, font=\scriptsize, sloped] {new socket} (c1);
+    \draw[arr] (main) -- (c2);
+    \draw[arr] (main) -- (cp);
+    \draw[arr] (c1) -- node[above, font=\scriptsize] {put} (q);
+    \draw[arr] (c2) -- (q);
+    \draw[arr] (q) -- node[above, font=\scriptsize] {get} (w1);
+    \draw[arr] (q) -- (w2);
+    \draw[arr, dashed] (c2) -- node[below, font=\scriptsize, sloped] {take} (st);
+    \draw[arr, dashed] (cp) -- node[below, font=\scriptsize] {add} (st);
+    \draw[arr, dotted] (w1.north) |- ++(0,0.5) -| node[pos=0.25, above, font=\scriptsize] {READY (under \texttt{send\_lock})} (c1.north);
+    \draw[arr, dotted, orange!80!black] (c2.west) -- ++(-0.35,0) |- (cp.west);
+    \node[font=\scriptsize, text=orange!80!black, left] at ($(c2.west)!0.5!(cp.west)+(-0.35,0)$) {ALERT};
+\end{tikzpicture}
+\caption{Threads of the server and the data they share. Connection threads produce orders, workers consume them; every stock change goes through one lock.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{The Protocol}
+Every message is one line of UTF-8 text ending in \texttt{\textbackslash n}, at most 1024 bytes long. Commands are case-insensitive; an order and a delivery are lists of \texttt{product quantity} pairs (a product named twice is added up).
+
+\begin{table}[H]
+\centering
+\caption{Messages of the protocol}
+\label{tab:protocol}
+\vspace{2mm}
+\footnotesize
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Sent by the client} & \textbf{Answer of the server} \\
+\midrule
+\texttt{MENU} & \texttt{MENU coffee (4 s): 20 in stock; tea (3 s): 15 in stock; croissant (2 s): 6 in stock} \\
+\texttt{ORDER croissant 2 tea 1 coffee 1} & at once \texttt{ACCEPTED order 1, ready in 11 s}; later \texttt{READY order 1: coffee 1, tea 1, croissant 2} \\
+ & or \texttt{REFUSED not enough in stock. croissant: asked 99, only 4 left} \\
+\texttt{PROVIDER} & \texttt{PROVIDER ok, you are the provider ...} (only one at a time) \\
+\texttt{DELIVER coffee 10 croissant 20} & \texttt{DELIVERED coffee 10, croissant 20. Stock now: ...} (provider only) \\
+\texttt{HELP}, \texttt{QUIT} & the list of commands; \texttt{BYE} and the connection is closed \\
+anything invalid & \texttt{ERROR <reason>}; the connection stays open \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The server also sends messages on its own: \texttt{WELCOME ...} when a client connects, \texttt{READY ...} from a worker when an order has been prepared, and \texttt{ALERT low stock: croissant, only 4 left} to the provider.
+
+\subsection{Task 1: Framing, Menu and One Order}
+\textbf{Framing.} \texttt{LineReader} keeps everything received in a buffer and returns one complete line at a time; it calls \texttt{recv} only when the buffer holds no complete line:
+
+\begin{lstlisting}[language=Python]
+def read_line(self) -> bytes | None:
+    while True:
+        nl = self.buf.find(b"\n")
+        if nl >= 0:                          # a complete line is in the buffer
+            line = bytes(self.buf[:nl]); del self.buf[: nl + 1]
+            if self.discarding:              # end of a too long message
+                self.discarding = False; continue
+            if len(line) > self.max_line: raise LineTooLong
+            return line.rstrip(b"\r")
+        if len(self.buf) > self.max_line:    # too long and no '\n' yet
+            self.buf.clear()
+            if not self.discarding:
+                self.discarding = True; raise LineTooLong
+        chunk = self.sock.recv(RECV_SIZE)
+        if not chunk:                        # recv returned 0: peer closed
+            return None
+        self.buf += chunk
+\end{lstlisting}
+
+\textbf{Orders.} \texttt{parse\_items} checks every product name and requires a positive whole quantity (\texttt{[0-9]\{1,9\}}, not zero, at most $10\,000$). The preparation time is the sum over the items: $2\cdot 2 + 3 + 4 = 11$~s for 2 croissants, 1 tea and 1 coffee. If the stock has enough of every product, the products are taken at once, the client immediately receives \texttt{ACCEPTED} with the order number and the time, and the order goes into the queue; the worker that prepares it later sends \texttt{READY}. At start-up the stock receives a random amount from 10 to 50 of each product (or the saved stock, see Section~4.6).
+
+\subsection{Task 2: Many Clients, Workers and the Shared Stock}
+The main thread loops on \texttt{accept} and starts one thread per connection. At start-up the server creates one worker per logical processor (\texttt{os.cpu\_count()}, 8 here; \texttt{-{}-workers} overrides it to show more clients than workers). A worker takes the oldest order from a \texttt{queue.Queue} (FIFO) and prepares it, one whole order at a time; while all workers are busy, new orders wait in the queue. A client can keep sending \texttt{MENU} or \texttt{ORDER} while its orders wait, because its connection thread only puts the order into the queue and returns to reading.
+
+The check of the stock and the subtraction are \textbf{one critical section}, all products or none:
+
+\begin{lstlisting}[language=Python]
+def take(self, items):
+    with self._lock:
+        missing = {p: self._qty[p] for p, n in items.items() if self._qty[p] < n}
+        if missing:
+            return False, missing, {}
+        low = {}
+        for p, n in items.items():
+            before = self._qty[p]
+            self._qty[p] = before - n
+            if self._qty[p] < LOW_STOCK <= before:   # just fell below 5
+                low[p] = self._qty[p]
+        self._save()
+        return True, {}, low
+\end{lstlisting}
+
+Table~\ref{tab:shared} lists every piece of data shared between threads and its protection.
+
+\begin{table}[H]
+\centering
+\caption{Data shared between threads and how it is protected}
+\label{tab:shared}
+\vspace{2mm}
+\footnotesize
+\begin{tabularx}{\textwidth}{lXl}
+\toprule
+\textbf{Data} & \textbf{Threads that use it} & \textbf{Protection} \\
+\midrule
+stock quantities & connection threads (order, delivery, cancel, menu) & \texttt{Stock.\_lock} \\
+orders queue & connection threads (put), workers (get) & \texttt{queue.Queue} (internal lock) \\
+state of an order & its worker (start, finish), its connection thread (cancel) & \texttt{Order.\_lock} \\
+a socket, for writing & its connection thread (answers), workers (\texttt{READY}), others (\texttt{ALERT}) & \texttt{Connection.send\_lock} \\
+orders of a connection & its connection thread, the worker that finishes one & \texttt{Connection.orders\_lock} \\
+provider, pending alerts & all connection threads & \texttt{Shop.\_provider\_lock} \\
+order numbers & all connection threads & \texttt{Shop.\_id\_lock} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Task 3: The Provider and Alerts}
+A connection becomes the provider by sending \texttt{PROVIDER} (the program \texttt{client.py provider} sends it automatically after connecting). The server marks that connection and stores it in \texttt{Shop.provider}; a second provider is refused while the first one is connected, and a client that sends \texttt{DELIVER} gets \texttt{ERROR only the provider can deliver}. A delivery is added to the stock at once with \texttt{Stock.add}, under the same lock as the orders.
+
+When an order makes a product fall below 5, \texttt{Stock.take} reports it, and the connection thread of that order sends \texttt{ALERT} to the provider right after answering \texttt{ACCEPTED}. If no provider is connected, the product is kept in \texttt{pending\_alerts}; when a provider connects, its own connection thread sends the alerts for the products that are still below 5. A delivery that brings a product back to 5 or more removes it from the pending alerts.
+
+\subsection{Task 4: Failures}
+\textbf{Disappearing clients.} A connection thread ends when \texttt{recv} returns 0 (orderly close) or raises \texttt{OSError} (reset, keepalive timeout). For a network that disappears silently, every accepted socket enables TCP keepalive (first probe after 10~s of silence, then 3 probes 5~s apart), so the loss is detected after about 25~s. In every case \texttt{disconnect} cancels all orders of the connection.
+
+\textbf{Cancelling a preparation.} An order is a small state machine guarded by its own lock: \texttt{queued} $\to$ \texttt{preparing} $\to$ \texttt{ready} or \texttt{cancelled}. The preparation is simulated by \texttt{order.cancelled.wait(seconds)}: an event wait that returns at once when the order is cancelled.
+
+\begin{lstlisting}[language=Python]
+# worker thread
+order = self.orders.get()
+if not order.start():                     # cancelled while waiting in the queue
+    continue
+if order.cancelled.wait(order.seconds):   # the preparation; True = cancelled
+    continue                              # stopped at once
+if order.finish():                        # preparing -> ready
+    order.conn.send(f"READY order {order.number}: ...")
+
+# connection thread, when its client is gone (disconnect)
+for order in orders_of_this_client:
+    was = order.cancel()                  # -> cancelled, sets the event
+    if was is not None:                   # it was queued or preparing
+        self.stock.add(order.items)       # products back, exactly once
+\end{lstlisting}
+
+Because \texttt{cancel} and \texttt{finish} change the state under the same lock, exactly one of them wins: either the order is ready and stays sold, or it is cancelled and its products go back to the stock exactly once. Whatever was prepared is lost: the products return to the stock, and the next order that takes them waits for their whole preparation again. When the provider disappears, it is only removed from \texttt{Shop.provider}; the shop continues with the stock it has.
+
+\textbf{Invalid input.} Unknown commands, missing or wrong parameters, messages longer than 1024 bytes and bytes that are not printable UTF-8 text all get an \texttt{ERROR} answer, and the connection stays usable. A too long message is reported once and dropped up to its newline. Any unexpected exception ends only its own connection thread (and is logged); \texttt{SO\_SNDTIMEO} (10~s) prevents a client that stops reading from blocking a worker in \texttt{send} forever.
+
+\textbf{The interactive client.} \texttt{client.py} uses two threads: the main thread reads the keyboard (\texttt{input}) and sends each line, a receiver thread reads the socket and prints every message as soon as it arrives. A message that arrives while the user is typing is printed above the current line, and the prompt with the text typed so far is redrawn (using \texttt{readline}). When the server disappears, the receiver prints the reason and wakes the main thread with a signal, and the program ends cleanly with exit code 0.
+
+\textbf{Logging.} The server writes a log line with the endpoint of the client for every connection and disconnection, every order (accepted, refused, preparing, ready, cancelled), every delivery, every alert and every error (Listing~\ref{lst:serverlog}).
+
+\subsection{Bonus Features}
+\begin{itemize}
+    \item \textbf{Stock kept across restarts}: after every change the stock is written to \texttt{stock.json}. The file is first written under a temporary name and then renamed with \texttt{os.replace}, which is atomic, so a crash never leaves a half-written file. At start-up the saved stock is loaded and validated; if it is missing or invalid, a random stock is used.
+    \item \textbf{Two computers in the same network}: the server listens on \texttt{0.0.0.0} (all interfaces), so a client on another computer connects with \texttt{python3 client.py client <server-IP> 5555}.
+\end{itemize}
+
+% =========================================================================
+% SECTION 5: EXPERIMENTAL RESULTS
+% =========================================================================
+\section{Experimental Results}
+
+\subsection{Functional Scenario}
+The server was started with 2 workers and the stock \emph{coffee 20, tea 15, croissant 6}; four clients and a provider then followed the script below (real preparation times). Listing~\ref{lst:clients} shows what every participant sent ($\to$) and received ($\leftarrow$), with the time since the start; Listing~\ref{lst:serverlog} shows the log of the server for the same run.
+
+\begin{lstlisting}[style=log, caption={Messages of the clients and the provider (WELCOME lines omitted)}, label={lst:clients}]
+  0.3s  client A  -> MENU
+  0.3s  client A  <- MENU coffee (4 s): 20 in stock; tea (3 s): 15 in stock; croissant (2 s): 6 in stock
+  0.5s  client A  -> ORDER croissant 2 tea 1 coffee 1
+  0.5s  client A  <- ACCEPTED order 1, ready in 11 s
+  0.7s  client B  -> ORDER coffee 1
+  0.7s  client B  <- ACCEPTED order 2, ready in 4 s
+  0.9s  client C  -> ORDER tea 1
+  0.9s  client C  <- ACCEPTED order 3, ready in 3 s
+  1.1s  client C  -> MENU
+  1.1s  client C  <- MENU coffee (4 s): 18 in stock; tea (3 s): 13 in stock; croissant (2 s): 4 in stock
+  1.3s  client D  -> ORDER croissant 99
+  1.3s  client D  <- REFUSED not enough in stock. croissant: asked 99, only 4 left
+  1.5s  client D  -> DELIVER tea 5
+  1.5s  client D  <- ERROR only the provider can deliver
+  1.7s  client D  -> ORDER pizza 1
+  1.7s  client D  <- ERROR unknown product 'pizza'; we have: coffee, tea, croissant
+  1.9s  client D  -> ORDER coffee -2
+  1.9s  client D  <- ERROR quantity of coffee must be a positive whole number, not '-2'
+  2.1s  client D  -> b'\xff\xfe\x00garbage\n'
+  2.1s  client D  <- ERROR the message is not readable text
+  2.3s  client D  -> b'XXX...(3000 bytes)\n'
+  2.3s  client D  <- ERROR message too long
+  2.8s  provider  -> PROVIDER
+  2.8s  provider  <- PROVIDER ok, you are the provider. Send DELIVER <product> <qty> ...
+  2.8s  provider  <- ALERT low stock: croissant, only 4 left
+  4.7s  client B  <- READY order 2: coffee 1
+  6.8s  client A  closes the connection (order 1 still preparing)
+  7.4s  provider  -> DELIVER croissant 20 coffee 10
+  7.4s  provider  <- DELIVERED coffee 10, croissant 20. Stock now: coffee 29, tea 14, croissant 26
+  7.7s  client C  <- READY order 3: tea 1
+ 12.4s  client D  -> ORDER croissant 1
+ 12.4s  client D  <- ACCEPTED order 4, ready in 2 s
+ 14.4s  client D  <- READY order 4: croissant 1
+\end{lstlisting}
+
+\begin{lstlisting}[style=log, caption={Server log of the same run (time, thread, endpoint, event)}, label={lst:serverlog}]
+16:20:15 MainThread             listening on 0.0.0.0:5802 with 2 workers; stock coffee 20, tea 15, croissant 6 (restored)
+16:20:16 conn-127.0.0.1:60390   [127.0.0.1:60390] connected
+16:20:16 conn-127.0.0.1:60391   [127.0.0.1:60391] connected
+16:20:16 conn-127.0.0.1:60392   [127.0.0.1:60392] connected
+16:20:16 conn-127.0.0.1:60393   [127.0.0.1:60393] connected
+16:20:16 conn-127.0.0.1:60390   [127.0.0.1:60390] order 1 accepted: coffee 1, tea 1, croissant 2, 11 s; orders in the queue: 1
+16:20:16 conn-127.0.0.1:60390   low stock: croissant 4, provider not connected, alert kept
+16:20:16 worker-1               [127.0.0.1:60390] order 1 preparing (coffee 1, tea 1, croissant 2, 11 s)
+16:20:16 conn-127.0.0.1:60391   [127.0.0.1:60391] order 2 accepted: coffee 1, 4 s; orders in the queue: 1
+16:20:16 worker-2               [127.0.0.1:60391] order 2 preparing (coffee 1, 4 s)
+16:20:16 conn-127.0.0.1:60392   [127.0.0.1:60392] order 3 accepted: tea 1, 3 s; orders in the queue: 1
+16:20:17 conn-127.0.0.1:60393   [127.0.0.1:60393] order refused (croissant 99): croissant: asked 99, only 4 left
+16:20:17 conn-127.0.0.1:60393   [127.0.0.1:60393] delivery refused: not the provider
+16:20:17 conn-127.0.0.1:60393   [127.0.0.1:60393] error: only the provider can deliver (in 'DELIVER tea 5')
+16:20:17 conn-127.0.0.1:60393   [127.0.0.1:60393] error: unknown product 'pizza'; we have: coffee, tea, croissant (in 'ORDER pizza 1')
+16:20:17 conn-127.0.0.1:60393   [127.0.0.1:60393] error: quantity of coffee must be a positive whole number, not '-2' (in 'ORDER coffee -2')
+16:20:18 conn-127.0.0.1:60393   [127.0.0.1:60393] error: not text: b'\xff\xfe\x00garbage'
+16:20:18 conn-127.0.0.1:60393   [127.0.0.1:60393] error: message too long
+16:20:18 conn-127.0.0.1:60394   [127.0.0.1:60394] connected
+16:20:18 conn-127.0.0.1:60394   [127.0.0.1:60394] is the provider
+16:20:18 conn-127.0.0.1:60394   [127.0.0.1:60394] alert sent: croissant 4 left
+16:20:20 worker-2               [127.0.0.1:60391] order 2 ready
+16:20:20 worker-2               [127.0.0.1:60392] order 3 preparing (tea 1, 3 s)
+16:20:22 worker-1               [127.0.0.1:60390] order 1: preparation stopped, client gone
+16:20:22 conn-127.0.0.1:60390   [127.0.0.1:60390] order 1 cancelled (preparing), coffee 1, tea 1, croissant 2 back in stock
+16:20:22 conn-127.0.0.1:60390   [127.0.0.1:60390] disconnected: closed the connection
+16:20:23 conn-127.0.0.1:60394   [127.0.0.1:60394] delivery: coffee 10, croissant 20 -> stock coffee 29, tea 14, croissant 26
+16:20:23 worker-2               [127.0.0.1:60392] order 3 ready
+16:20:28 conn-127.0.0.1:60393   [127.0.0.1:60393] order 4 accepted: croissant 1, 2 s; orders in the queue: 1
+16:20:28 worker-1               [127.0.0.1:60393] order 4 preparing (croissant 1, 2 s)
+16:20:30 worker-1               [127.0.0.1:60393] order 4 ready
+\end{lstlisting}
+
+The run shows every requirement of Tasks 1--4:
+\begin{itemize}
+    \item \textbf{Answer at once, READY later}: order 1 was accepted at $0.5$~s, order 2 at $0.7$~s with \texttt{ready in 4 s}, and \texttt{READY order 2} arrived at $4.7$~s.
+    \item \textbf{More clients than workers}: with 2 workers busy (orders 1 and 2), order 3 waited in the queue; the log shows it was taken by \texttt{worker-2} only when order 2 was ready (16:20:20), and it was ready 3~s later. Meanwhile client C could still ask for the menu.
+    \item \textbf{Refusal and errors}: client D was told that only 4 croissants were left; every invalid message (delivery by a client, unknown product, negative quantity, random bytes, 3000-byte message) got an error and the connection kept working (order 4).
+    \item \textbf{Alert kept for the provider}: order 1 made croissants fall from 6 to 4 while no provider was connected (``alert kept''); the alert was delivered as soon as the provider connected ($2.8$~s).
+    \item \textbf{Cancelled preparation}: client A disconnected while \texttt{worker-1} was preparing its 11-second order; the worker stopped at once (16:20:22, not at 16:20:27) and the products went back: before the delivery the stock is coffee $20-1-1+1 = 19$, tea $15-1-1+1 = 14$, croissant $6-2+2 = 6$; after delivering coffee 10 and croissant 20 it is $29 / 14 / 26$, exactly as reported. The freed worker then prepared order 4.
+\end{itemize}
+
+\subsection{Automated Tests}
+The file \texttt{test\_shop.py} starts a real server on a random free port (preparation times shortened to $0.4/0.3/0.2$~s) and connects real TCP clients. All 19 tests pass (\texttt{python3 -m unittest -v test\_shop.py}, about 3~s); they were run repeatedly with the same result.
+
+\begin{table}[H]
+\centering
+\caption{End-to-end tests}
+\label{tab:tests}
+\vspace{2mm}
+\footnotesize
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Group} & \textbf{What is checked} \\
+\midrule
+Task 1 (5 tests) & menu; \texttt{ACCEPTED} in under 0.3~s and \texttt{READY} after the preparation; refusal with the remaining quantity and nothing taken; 7 kinds of bad orders; a message sent in two pieces and two messages in one \texttt{send} \\
+Task 2 (2 tests) & 20 clients order the last croissant at the same moment: exactly 1 accepted, 19 refused, stock 0; 3 clients on 2 workers: FIFO order and \texttt{MENU} while waiting \\
+Task 3 (6 tests) & a client cannot deliver; delivery adds to the stock; only one provider; alert at once; alert kept until the provider connects; 100 orders and 50 deliveries at the same time lose nothing \\
+Task 4 (4 tests) & disconnect cancels a preparing and a queued order, the stock comes back and the worker is free at once; unknown command, wrong parameters, random bytes and two too long messages, then a normal command still works; a connection reset (RST) does not disturb another client; the shop works after the provider leaves \\
+Units (2 tests) & parsing and preparation time ($2\cdot2+3+4 = 11$~s); stock saved and restored, invalid file ignored \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{The Last Croissant: With and Without the Lock}
+To show what \texttt{Stock.\_lock} prevents, 100 clients were connected and all ordered one croissant at the same moment (released together by a barrier), with 50 croissants in stock (\texttt{python3 bench.py race}). The same experiment was then repeated with a stock class that performs the check and the subtraction as two separate steps without a lock (\texttt{python3 bench.py unsafe}; the class exists only in \texttt{bench.py}, the server is not changed). To make the effect of a context switch visible, the unsafe version waits 1~ms between the check and the subtraction, which stands for the moment at which the operating system may switch to another thread.
+
+\begin{table}[H]
+\centering
+\caption{100 simultaneous orders of 1 croissant, 50 croissants in stock, 5 rounds each}
+\label{tab:race}
+\vspace{2mm}
+\small
+\begin{tabular}{c|ccc|ccc}
+\toprule
+ & \multicolumn{3}{c|}{\textbf{With \texttt{Stock.\_lock}}} & \multicolumn{3}{c}{\textbf{Without the lock}} \\
+\textbf{Round} & \textbf{Accepted} & \textbf{Refused} & \textbf{Stock after} & \textbf{Accepted} & \textbf{Refused} & \textbf{Stock after} \\
+\midrule
+1 & 50 & 50 & 0 & 94 & 6  & $-44$ \\
+2 & 50 & 50 & 0 & 91 & 9  & $-41$ \\
+3 & 50 & 50 & 0 & 95 & 5  & $-45$ \\
+4 & 50 & 50 & 0 & 96 & 4  & $-46$ \\
+5 & 50 & 50 & 0 & 90 & 10 & $-40$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.7\textwidth, height=5.2cm,
+    ybar, bar width=9pt,
+    xlabel={Round}, ylabel={Croissants sold},
+    symbolic x coords={1,2,3,4,5}, xtick=data,
+    ymin=0, ymax=110,
+    legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=-1},
+    grid=major, grid style={line width=.1pt, draw=gray!30},
+    tick label style={font=\footnotesize}, label style={font=\small},
+]
+    \addplot[fill=blue!60!black] coordinates {(1,50) (2,50) (3,50) (4,50) (5,50)};
+    \addlegendentry{With the lock}
+    \addplot[fill=red!70!black] coordinates {(1,94) (2,91) (3,95) (4,96) (5,90)};
+    \addlegendentry{Without the lock}
+    \draw[dashed, black, line width=0.8pt] (axis cs:1,50) -- (axis cs:5,50);
+\end{axis}
+\end{tikzpicture}
+\caption{Croissants sold out of 50 in stock (dashed line). Without the lock, 40--46 croissants that did not exist were sold.}
+\label{fig:race}
+\end{figure}
+
+With the lock, every round sold exactly the 50 croissants in stock and refused the other 50 orders. Without it, 90--96 orders were accepted and the stock became negative: most threads checked the stock while it still showed croissants, and only then subtracted. The result also differs from round to round, which is the signature of a race condition.
+
+\textbf{Orders and deliveries at the same time.} With 1000 coffees in stock, 10 clients sent 10 orders of 1 coffee each while the provider sent 50 deliveries of 2 coffees, all at the same time (\texttt{python3 bench.py mixed}). The final stock was exactly $1000 - 100 + 100 = 1000$: no change was lost.
+
+\subsection{Number of Workers}
+16 clients ordered one croissant (2~s) at the same moment, with 1, 2, 4, 8 and 16 workers (\texttt{python3 bench.py workers}; real preparation times).
+
+\begin{table}[H]
+\centering
+\caption{16 simultaneous orders of 2~s each vs. number of workers}
+\label{tab:workers}
+\vspace{2mm}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Workers ($w$)} & \textbf{Last READY (s)} & \textbf{Expected $\lceil 16/w \rceil \cdot 2$ (s)} & \textbf{First READY (s)} & \textbf{Speed-up vs. 1 worker} \\
+\midrule
+1  & 32.07 & 32 & 2.01 & $1.00\times$ \\
+2  & 16.04 & 16 & 2.01 & $2.00\times$ \\
+4  & 8.03  & 8  & 2.01 & $3.99\times$ \\
+8  & 4.02  & 4  & 2.01 & $7.98\times$ \\
+16 & 2.01  & 2  & 2.00 & $15.96\times$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.65\textwidth, height=5.2cm,
+    xlabel={Workers ($w$)}, ylabel={Time until the last READY (s)},
+    symbolic x coords={1, 2, 4, 8, 16}, xtick=data,
+    ymin=0, ymax=36,
+    legend style={font=\scriptsize}, legend pos=north east,
+    grid=both, grid style={line width=.1pt, draw=gray!25},
+    major grid style={line width=.2pt,draw=gray!50},
+    tick label style={font=\footnotesize}, label style={font=\small},
+]
+    \addplot[color=blue!80!black, mark=*, line width=1.2pt] coordinates {(1, 32.07) (2, 16.04) (4, 8.03) (8, 4.02) (16, 2.01)};
+    \addlegendentry{Measured}
+    \addplot[color=gray, dashed, line width=1pt] coordinates {(1, 32) (2, 16) (4, 8) (8, 4) (16, 2)};
+    \addlegendentry{$\lceil 16/w \rceil \cdot 2$ s}
+    \draw[dashed, red, line width=0.8pt] (axis cs:8,0) -- (axis cs:8,34);
+\end{axis}
+\end{tikzpicture}
+\caption{Time to serve 16 orders; the red line marks the 8 logical processors. Because the workers only wait, 16 workers on 8 cores are still twice as fast as 8.}
+\label{fig:workers}
+\end{figure}
+
+The measured times match $\lceil 16/w \rceil \cdot 2$~s within 70~ms, and the scaling continues past the 8 logical processors: 16 workers finish in $2.01$~s, twice as fast as 8 workers. This is the opposite of Laboratory Work No.~1, where the speed-up stopped at 8 threads: there the work was CPU-bound, here a worker only waits and uses no CPU (see Task~2, Question~4).
+
+% =========================================================================
+% SECTION 6: TASK QUESTIONS
+% =========================================================================
+\section{Task Questions}
+
+\subsection{Task 1 Questions}
+
+\subsubsection{Question 1: How does your code cut the received bytes into messages? What does it do when a message arrives in two pieces, or two messages arrive in one receive?}
+Every message ends with a newline. \texttt{LineReader} (Section~4.3) appends whatever \texttt{recv} returns to a buffer and returns only complete lines, i.e. bytes up to a \texttt{\textbackslash n}. When a message arrives in two pieces, the first piece contains no newline, so it stays in the buffer and \texttt{recv} is called again; the line is returned when the rest arrives. When two messages arrive in one \texttt{recv}, the first call returns the first line and leaves the second one in the buffer; the next call finds it there and returns it without calling \texttt{recv}. A message that grows past 1024 bytes without a newline is answered once with \texttt{ERROR message too long} and its bytes are dropped up to the next newline, so the buffer never grows without limit. The test \texttt{test\_message\_in\_pieces\_and\_two\_messages\_in\_one\_send} sends \texttt{ME}, waits 0.2~s and then sends \texttt{NU\textbackslash nMENU\textbackslash r\textbackslash n}, and receives two menus.
+
+\subsubsection{Question 2: Why does the server answer at once, and tell the client later that the order is ready? What would the client see otherwise?}
+The preparation takes seconds (11~s for the example order) and, when all workers are busy, the order first waits in the queue. Answering at once tells the client immediately whether the order was accepted or refused, its number and how long it will take; the client can then keep using the connection (menu, more orders). If the server answered only when the order was ready, the client would see nothing for all that time: it could not tell an accepted order from a lost message or a hung server, and its connection thread would be blocked, so the client could not even ask for the menu. Having two messages also lets several orders of one client be in progress at once, each identified by its number.
+
+\subsection{Task 2 Questions}
+
+\subsubsection{Question 1: Which data is shared between threads in your server, and how is each of them protected?}
+See Table~\ref{tab:shared}: the stock (\texttt{Stock.\_lock}, check and change in one critical section), the orders queue (\texttt{queue.Queue}, internally synchronized), the state of each order (\texttt{Order.\_lock}), every socket for writing (\texttt{Connection.send\_lock}), the set of orders of each connection (\texttt{Connection.orders\_lock}), the provider and the pending alerts (\texttt{Shop.\_provider\_lock}) and the order counter (\texttt{Shop.\_id\_lock}). The products and preparation times are constants and need no protection; everything else belongs to a single thread.
+
+\subsubsection{Question 2: Two clients order the last croissant at the same moment. Show, step by step, what could go wrong without your protection.}
+Stock: 1 croissant. Thread A serves client A, thread B serves client B.
+\begin{enumerate}
+    \item A checks: $1 \geq 1$, enough.
+    \item The operating system switches to B. B checks: the stock still shows 1, $1 \geq 1$, enough.
+    \item B subtracts: stock $= 0$, answers \texttt{ACCEPTED}.
+    \item A continues and subtracts: stock $= -1$, answers \texttt{ACCEPTED}.
+\end{enumerate}
+Both clients get the only croissant. If instead both threads first read the value 1 into a local variable and then both write $1 - 1 = 0$, the stock shows 0 although two croissants were sold (a lost update). Table~\ref{tab:race} shows the first case in practice: without the lock, 90--96 of 50 croissants were sold. With the lock, steps 1 and 3 of each thread form one critical section: B can check only after A has subtracted, sees 0 and is refused.
+
+\subsubsection{Question 3: A worker tells a client that its order is ready while the thread of that client is reading from the same connection. What must you take care of?}
+Reading and writing on the same TCP socket from two threads at once is allowed: the connection is full-duplex and the two directions are independent, so the worker's \texttt{send} does not disturb the connection thread blocked in \texttt{recv}. What must be prevented is two threads \emph{writing} at the same time: the connection thread may be sending an answer (for example \texttt{MENU ...}) while the worker sends \texttt{READY}, and another connection thread may send an \texttt{ALERT} to the provider. A message can need several system calls, so without a lock the bytes of two messages could interleave and the client would receive a corrupted line. Every write therefore goes through \texttt{Connection.send}, which calls \texttt{sendall} under \texttt{send\_lock}. Second, the client may already be gone: the worker must not crash, so a failed \texttt{send} is caught, logged, and the socket is shut down to wake up the connection thread, which does the cleanup. Third, only the bytes are written by the worker; all reading (and the \texttt{LineReader} buffer) belongs to the connection thread alone.
+
+\subsubsection{Question 4: Why one worker per CPU core? The workers spend their time waiting: what would happen with twice as many?}
+One thread per core is the usual size of a pool for CPU-bound work: every worker can run on its own core, and more threads would only add context switches without adding computing power (Laboratory Work No.~1 measured exactly this). In this shop, however, the preparation is simulated by waiting: a waiting worker uses no CPU at all. With twice as many workers, twice as many orders would be prepared at the same time and the queue would be emptied twice as fast; Table~\ref{tab:workers} confirms it: 16 workers on 8 logical processors served 16 orders in $2.01$~s, 8 workers in $4.02$~s. The cost would be only a little memory per thread. The number of workers here models a real limited resource (the number of baristas or machines), which is why the laboratory fixes it; for real CPU work, more workers than cores would not help.
+
+\subsection{Task 3 Questions}
+
+\subsubsection{Question 1: How does your server know which connection is the provider?}
+The provider identifies itself: its first message is \texttt{PROVIDER} (sent automatically by \texttt{client.py provider}). The connection thread marks its \texttt{Connection} object (\texttt{is\_provider = True}) and stores it in \texttt{Shop.provider} under \texttt{\_provider\_lock}. Only one provider can be registered; another \texttt{PROVIDER} is refused while it is connected, and a connection that already has orders cannot become the provider. \texttt{DELIVER} checks the flag of the connection it arrives on; alerts are sent to the connection stored in \texttt{Shop.provider}. When the provider disconnects, the reference is cleared. The server does not authenticate the provider (any connection may claim the role while it is free); a shared secret in the \texttt{PROVIDER} message would be the next step.
+
+\subsubsection{Question 2: A delivery and an order change the stock at the same moment. Show that no change is lost.}
+Both are read-modify-write operations on the same counters, and both run under the same \texttt{Stock.\_lock}: \texttt{take} for the order, \texttt{add} for the delivery. One of them therefore completes entirely before the other starts. With coffee 10, an order of 2 and a delivery of 20 give either $10 - 2 = 8$, then $8 + 20 = 28$, or $10 + 20 = 30$, then $30 - 2 = 28$; the result is always 28. Without the lock both could read 10, the order write 8 and the delivery write 30, and the order would be lost (or the other way round). Experimentally, 100 orders and 50 deliveries of 2 sent at the same moment left exactly the expected stock (Section~5.3).
+
+\subsubsection{Question 3: Which thread sends the alert to the provider, and when?}
+The connection thread of the client whose order made a product fall below 5. \texttt{Stock.take} detects the crossing (from $\geq 5$ to $< 5$) inside the critical section and returns it; after answering \texttt{ACCEPTED} to its client, outside the stock lock, the thread sends the \texttt{ALERT} to the provider's connection under that connection's \texttt{send\_lock}. The alert is therefore sent within milliseconds of the order, without waiting for a request from the provider. If no provider is connected, the product is stored in \texttt{pending\_alerts}, and the provider's own connection thread sends the alerts right after it registers with \texttt{PROVIDER} (in Listing~\ref{lst:serverlog}: ``alert kept'' at 16:20:16, ``alert sent'' at 16:20:18).
+
+\subsection{Task 4 Questions}
+
+\subsubsection{Question 1: How does your server notice that a client has disappeared? Which kind of disappearance does it notice at once, and which one not?}
+The connection thread is always blocked in \texttt{recv}. If the client closes the connection or its process ends (even when killed), the client's operating system sends a FIN and \texttt{recv} returns 0 at once; if the connection is aborted, an RST makes \texttt{recv} raise \texttt{ConnectionResetError} at once. Both are noticed immediately (test \texttt{test\_reset\_connection\_does\_not\_disturb\_others}). If the network disappears or the client's machine loses power, no segment arrives at all, and \texttt{recv} would wait forever. This is noticed only later: by TCP keepalive (about 25~s with the settings used), or when the server tries to send to the client (a worker sending \texttt{READY}) and the send fails after the retransmission timeout.
+
+\subsubsection{Question 2: A client disappears while a worker is preparing its order. How does the worker find out and stop, and how do the products get back to the stock?}
+The worker does not read the socket; it learns about it through the order. The connection thread that notices the disappearance calls \texttt{disconnect}, which calls \texttt{Order.cancel()} for every order of that client. \texttt{cancel} changes the state from \texttt{queued} or \texttt{preparing} to \texttt{cancelled} under \texttt{Order.\_lock} and sets the event \texttt{order.cancelled}. The worker prepares the order by waiting on this event with the preparation time as timeout, so \texttt{wait} returns \texttt{True} immediately and the worker drops the order and takes the next one from the queue (Listing~\ref{lst:serverlog}: stopped at 16:20:22 instead of finishing at 16:20:27). Because \texttt{cancel} returned the previous state, the connection thread knows the order was not delivered and adds its products back with \texttt{Stock.add}. If the worker finished at the same moment, only one of \texttt{finish} and \texttt{cancel} can change the state; if \texttt{finish} won, the order counts as ready and nothing is returned. Orders still in the queue are cancelled the same way, and a worker that takes one later sees that \texttt{start()} fails and skips it.
+
+\subsubsection{Question 3: Why must the client receive and read the keyboard at the same time? How does yours do it?}
+The server sends messages that the user did not ask for at that moment (\texttt{READY} after seconds, \texttt{ALERT} to the provider, the closing of the connection). A single-threaded client is blocked either in \texttt{input} or in \texttt{recv}: while waiting for the keyboard it would show a \texttt{READY} only after the user pressed Enter, and while waiting in \texttt{recv} the user could not type. \texttt{client.py} has two threads: the main thread reads the keyboard and sends the lines, and a receiver thread blocks in \texttt{recv} and prints every message as soon as it arrives. While the user is typing, the message is printed above the current line and the prompt with the text typed so far is redrawn, using \texttt{readline.get\_line\_buffer()}. When the server disappears, the receiver prints the reason and sends a signal to its own process, which interrupts \texttt{input} in the main thread; the program then closes the socket and exits with code 0.
+
+% =========================================================================
+% SECTION 7: ANSWERS TO CONTROL QUESTIONS
+% =========================================================================
+\section{Answers to Control Questions}
+
+\subsection{1. Difference between the listening socket and the sockets returned by accept; how many of each with five clients and the provider?}
+The listening socket is bound to the server's port and only receives connection requests; no application data is sent or received on it. Each \texttt{accept} returns a new connected socket for one client, with its own buffers and its own peer address, used for the whole conversation with that client. With five clients and the provider connected, the server has \textbf{1 listening socket} and \textbf{6 connected sockets} (and 6 connection threads).
+
+\subsection{2. Why is one send not one receive? How does your protocol deal with it?}
+TCP transmits a stream of bytes, not messages. The sender's operating system may combine several small sends into one segment (Nagle's algorithm) or split a large one according to the segment size and the window; the receiver's \texttt{recv} returns whatever is in its buffer at that moment, up to the requested size. Message boundaries are therefore lost. The protocol ends every message with \texttt{\textbackslash n} and \texttt{LineReader} rebuilds the messages from the stream (Task~1, Question~1).
+
+\subsection{3. What does it mean when receive returns 0? And when it fails because the connection was reset?}
+\texttt{recv} returning 0 bytes means an orderly end of the stream: the peer closed its side of the connection (FIN), and no more data will come. A failure with ``connection reset by peer'' means the connection was aborted with an RST: the peer's system rejected it, for example because the socket was closed while data was still unread, or the peer no longer knows the connection. Data in transit may have been lost. In both cases the server's connection thread leaves its loop, cancels the client's orders and closes the socket; the difference is only logged (``closed the connection'' vs. ``connection lost'').
+
+\subsection{4. Where in your server is a producer-consumer pattern? Name the producers, the consumers and the queue between them.}
+The producers are the connection threads: after an order is accepted they put it into the queue. The consumers are the worker threads: each one takes the oldest order and prepares it. The queue between them is \texttt{Shop.orders}, a \texttt{queue.Queue} (FIFO, thread-safe; \texttt{get} blocks while it is empty). The number of producers changes with the number of clients, the number of consumers is fixed.
+
+\subsection{5. What does it cost when a thread waits for a client? What would change with 1000 clients?}
+A thread blocked in \texttt{recv} uses no CPU time, but it is not free: it has a kernel thread, a stack (several megabytes of reserved virtual memory, of which only the touched pages use physical memory) and Python thread state, and the scheduler has to manage it. With 1000 clients the server would have about 1000 threads: hundreds of megabytes of memory, more context switches and more contention on the shared locks; operating system limits on threads per process may be reached. Beyond a few thousand clients one would use a small number of threads with non-blocking sockets and \texttt{select}/\texttt{epoll}/\texttt{kqueue} (event loop, e.g. \texttt{asyncio}), where a waiting client costs only its socket and a small state object.
+
+\subsection{6. Explain step by step a race condition that could happen on your server without its locks.}
+Besides the last croissant (Task~2, Question~2, measured in Table~\ref{tab:race}), a lost update between a delivery and an order: coffee stock 10. The provider's thread reads 10 to add 20; the client's thread reads 10 to subtract 2; the client's thread writes 8; the provider's thread writes $10 + 20 = 30$. The final stock is 30 instead of 28: the order's subtraction was lost. A third example without \texttt{Order.\_lock}: the worker checks that the order is still being prepared and is about to send \texttt{READY} while the connection thread marks it cancelled and returns its products; the client is told its order is ready, and its products are also back in the stock and sold again.
+
+\subsection{7. What identifies one TCP connection? How can five clients on the same machine all be connected to the same port of the server?}
+A TCP connection is identified by the 4-tuple (source IP, source port, destination IP, destination port) of the protocol TCP. The five clients share the destination IP and port and also the source IP, but each socket of a client gets a different ephemeral source port from its operating system (in Listing~\ref{lst:serverlog}: 60390, 60391, 60392, 60393 and 60394). The five tuples are therefore different, the server's operating system delivers each segment to the right connected socket, and \texttt{accept} has returned a separate socket for each of them.
+
+% =========================================================================
+% SECTION 8: CONCLUSIONS
+% =========================================================================
+\section{Conclusions}
+
+A coffee shop server, an interactive client and a provider were implemented in Python directly on TCP sockets. All four tasks were completed and verified by a functional scenario, 19 end-to-end tests and measurements:
+\begin{enumerate}
+    \item \textbf{Framing}: newline-terminated messages rebuilt by a buffer make the protocol independent of how TCP splits or merges the data; messages split in two and merged in one receive were handled correctly.
+    \item \textbf{Shared stock}: with the check and the subtraction in one critical section, 100 simultaneous orders for 50 croissants sold exactly 50 in all 5 rounds; without the lock 90--96 were sold and the stock ended between $-40$ and $-46$. 100 orders and 50 deliveries at the same moment lost no change.
+    \item \textbf{Workers}: the queue serves orders in their order of arrival, and the time to serve 16 orders followed $\lceil 16/w \rceil \cdot 2$~s exactly ($32.07$~s with one worker, $2.01$~s with 16). Since the workers only wait, the speed-up did not stop at the 8 logical processors, unlike the CPU-bound work of Laboratory Work No.~1.
+    \item \textbf{Failures}: a client that disappears is detected at once for closes and resets and after about 25~s (keepalive) for a lost network; its orders are cancelled, a preparation in progress stops immediately, and the products return to the stock exactly once. Every invalid input gets an error and no connection can crash or block the server.
+\end{enumerate}
+
+% =========================================================================
+% SECTION 9: SOURCE CODE AND BUILD INSTRUCTIONS
+% =========================================================================
+\section{Source Code and Run Instructions}
+
+The source code is available in the repository:
+\begin{center}
+\url{https://github.com/don09dandidi/PR}
+\end{center}
+
+\subsection{Run Commands}
+Requirements: Python 3.10 or newer; no packages to install. Commands are run from the \texttt{lab2} directory.
+
+\begin{lstlisting}[language=bash]
+cd lab2
+
+# The server on port 5555 (one worker per logical CPU; --workers 2 to show
+# more clients than workers; --fresh to ignore the saved stock)
+python3 server.py 5555
+
+# A client and the provider, each in its own terminal
+python3 client.py client   127.0.0.1 5555
+python3 client.py provider 127.0.0.1 5555
+
+# From another computer of the same network
+python3 client.py client <server-IP> 5555
+
+# Tests and measurements
+python3 -m unittest -v test_shop.py
+python3 bench.py race      # 100 clients, 50 croissants
+python3 bench.py unsafe    # the same without the lock
+python3 bench.py mixed     # orders and deliveries at the same time
+python3 bench.py workers   # 16 orders vs. 1..16 workers (about 1 minute)
+\end{lstlisting}
+
+\end{document}

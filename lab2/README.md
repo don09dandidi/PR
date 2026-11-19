@@ -10,6 +10,8 @@ croissants; a fixed pool of workers prepares the orders; a provider restocks.
 | `client.py` | the interactive client **and** provider (one program, two roles) |
 | `protocol.py` | shared: products, limits, message framing (`LineReader`), parsing |
 | `test_shop.py` | end-to-end tests: real server, real TCP clients |
+| `bench.py` | the measurements of the report (`race`, `unsafe`, `mixed`, `workers`) |
+| `report/` | the report (`report.tex`, compiled `raport.pdf`) |
 
 ## Run
 
@@ -169,7 +171,7 @@ worker, `ALERT low stock: croissant, only 3 left` to the provider.
    accepted orders), consumers are the workers (they get the oldest order), the
    queue between them is the `queue.Queue` of orders.
 5. **Cost of a thread waiting for a client:** a blocked thread uses no CPU, but
-   it holds a stack (memory, ~8 MB reserved virtually) and a kernel thread. With
+   it holds a stack (several MB of reserved virtual memory) and a kernel thread. With
    1000 clients: 1000 threads, more memory and scheduling, and OS limits. The
    alternative is one thread with `select`/`epoll` (or asyncio) watching all
    sockets.

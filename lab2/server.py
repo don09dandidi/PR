@@ -305,11 +305,11 @@ class Shop:
         order = Order(number, conn, items, preparation_time(items, self.prep_times))
         with conn.orders_lock:
             conn.orders.add(order)
-        log.info("[%s] order %d accepted: %s, %.0f s, %d waiting", conn.endpoint, number,
-                 format_items(items), order.seconds, self.orders.qsize())
         # Answer at once; READY comes later from the worker.
         conn.send(f"ACCEPTED order {number}, ready in {order.seconds:g} s")
         self.orders.put(order)
+        log.info("[%s] order %d accepted: %s, %.0f s; orders in the queue: %d", conn.endpoint, number,
+                 format_items(items), order.seconds, self.orders.qsize())
         for product, left in low.items():
             self.alert(product, left)
 
