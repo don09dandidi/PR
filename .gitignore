@@ -28,3 +28,7 @@ lab1/report/
 lab1/REPORT.md
 lab1/charts/
 lab1/generate_charts.py
+
+# Lab 2: the saved stock
+lab2/stock.json
+lab2/stock.tmp
