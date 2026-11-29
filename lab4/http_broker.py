@@ -267,7 +267,10 @@ def main():
     tokens = Tokens.load(args.tokens) if args.tokens else None
     broker = Broker(args.data)
     broker.start()
-    server = make_server(broker, tokens, args.host, args.port)
+    try:
+        server = make_server(broker, tokens, args.host, args.port)
+    except OSError as e:
+        sys.exit(f"cannot listen on port {args.port}: {e.strerror} (another broker running?)")
     print(f"HTTP broker on {args.host}:{args.port}, data in {args.data}/, "
           + (f"{len(tokens)} tokens from {args.tokens}" if tokens else "no tokens (anyone may publish)"),
           file=sys.stderr)

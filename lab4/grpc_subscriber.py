@@ -39,8 +39,10 @@ def main():
                 request.after_id = last_id
             try:
                 stream = stub.Subscribe(request, wait_for_ready=True)
+                # initial_metadata() waits for the broker's answer: only now are we subscribed
+                metadata = dict(stream.initial_metadata())
                 if last_id is None:  # first time: everything after this point
-                    last_id = int(dict(stream.initial_metadata()).get("last-id", 0))
+                    last_id = int(metadata.get("last-id", 0))
                 print(f"-- subscribed to [{args.topic}] (after #{last_id})", file=sys.stderr)
                 for msg in stream:
                     if msg.id <= last_id:

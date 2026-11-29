@@ -36,6 +36,9 @@ SERVER_OPTIONS = [
     ("grpc.keepalive_timeout_ms", 10_000),
     ("grpc.keepalive_permit_without_calls", 1),
     ("grpc.http2.min_ping_interval_without_data_ms", 10_000),
+    # gRPC lets two servers share a port by default (SO_REUSEPORT): a second
+    # broker would then write the same files. Off, so the second one fails to start.
+    ("grpc.so_reuseport", 0),
 ]
 
 
@@ -133,7 +136,10 @@ def main():
     tokens = Tokens.load(args.tokens) if args.tokens else None
     broker = Broker(args.data)
     broker.start()
-    server, port = make_server(broker, tokens, f"{args.host}:{args.port}", args.workers)
+    try:
+        server, port = make_server(broker, tokens, f"{args.host}:{args.port}", args.workers)
+    except RuntimeError:
+        sys.exit(f"port {args.port} is already in use (another broker running?)")
     server.start()
     print(f"gRPC broker on {args.host}:{port}, data in {args.data}/, "
           + (f"{len(tokens)} tokens from {args.tokens}" if tokens else "no tokens (anyone may publish)"),

@@ -129,7 +129,7 @@ The objectives of this laboratory work are:
 \section{Hardware and Environment Specifications}
 % =========================================================================
 
-All programs, tests and measurements were run on the laptop of Table~\ref{tab:hardware}. The brokers listen on all interfaces (\texttt{0.0.0.0}), so the same programs work between two computers of one network; the measurements use the loopback interface.
+All programs, tests and measurements were run on the laptop of Table~\ref{tab:hardware}. The brokers listen on all interfaces (\texttt{0.0.0.0}). The measurements use the loopback interface. The two-computer runs of Section~5.2 add a second machine: a Sony VAIO with Ubuntu 22.04 and Python 3.10, connected over Tailscale.
 
 \begin{table}[H]
 \centering
@@ -424,6 +424,25 @@ The broker's log of the same run shows a line for every request and delivery, th
 20:47:10.133 PUBLISH     client=127.0.0.1:58474  topic=grades  id=3  OK, sender=teacher
 20:47:10.135 DELIVER     client=127.0.0.1:58472  topic=grades  id=3  delivered
 \end{lstlisting}
+
+\subsection{Two Computers}
+The brokers were then run on a second computer, a Sony VAIO with Ubuntu 22.04 and Python 3.10, reached from the MacBook over the Tailscale network (\texttt{100.69.103.117}). Before that, the 20 tests were run on the VAIO too; all of them passed there.
+
+\textbf{Part 1.} The HTTP broker ran on the VAIO with tokens. There was one subscriber of \texttt{news} on each computer, and two publishers sent 100 messages each \emph{at the same time}: \texttt{teacher} from the MacBook and \texttt{admin} on the VAIO. Both publishers got 100 answers \texttt{202}, the topic held exactly ids 1--200, and both subscribers printed the same 200 messages in the same order. A first attempt on a topic \texttt{demo} was refused with \texttt{403} for \texttt{teacher}, whose token does not allow that topic: Task~3 working across the network.
+
+\textbf{Part 2.} The gRPC broker ran on the VAIO and the subscriber on the MacBook. 50 + 50 concurrent publishes from the two computers got ids 1--100, all delivered. A publish without a token got \texttt{UNAUTHENTICATED}, and Ana on \texttt{grades} got \texttt{PERMISSION\_DENIED}. Then the broker was killed. A message published \emph{while it was down} waited (\texttt{wait\_for\_ready}) and was accepted as soon as the broker was back. The subscriber printed:
+\begin{lstlisting}[style=log]
+-- subscribed to [grades] (after #103)
+-- connection lost (UNAVAILABLE)
+-- reconnecting in 2 s
+-- subscribed to [grades] (after #105)
+[grades] teacher: before restart A
+[grades] teacher: before restart B
+[grades] teacher: during restart
+[grades] teacher: after restart
+\end{lstlisting}
+
+\textbf{Found on the VAIO and fixed.} A first restart attempt left the old broker running, because a background process ignores \texttt{Ctrl+C}, and the new one still started. By default gRPC sets \texttt{SO\_REUSEPORT}, so two servers can listen on the same port. Two brokers writing the same files could give the same id twice. The gRPC broker now sets \texttt{grpc.so\_reuseport = 0}, and a second broker stops with ``port 50051 is already in use''. The HTTP broker now gives the same clear message instead of a traceback.
 
 \subsection{Automated Tests}
 \texttt{test\_broker.py} starts real brokers on free ports in the test process and talks to them with real HTTP and gRPC clients. All 20 tests pass in about 9~s (Table~\ref{tab:tests}).
