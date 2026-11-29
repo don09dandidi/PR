@@ -1,0 +1,54 @@
+// The contract of the broker in Part 2. All the programs (broker, publisher,
+// subscriber) use code generated from this file:
+//   python3 -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. broker.proto
+syntax = "proto3";
+package broker;
+import "google/protobuf/timestamp.proto";
+
+service Broker {
+  // one request, one answer
+  rpc Publish (PublishRequest) returns (PublishReply);
+  // one request, a stream of answers
+  rpc Subscribe (SubscribeRequest) returns (stream Message);
+  // the topics, and their sizes
+  rpc ListTopics (ListTopicsRequest) returns (ListTopicsReply);
+}
+
+message Message {
+  int64 id = 1;
+  string topic = 2;
+  string sender = 3;
+  string body = 4;
+  google.protobuf.Timestamp time = 5;
+}
+
+// The token is not here: it travels in the metadata "authorization: Bearer <token>".
+message PublishRequest {
+  string topic = 1;
+  string sender = 2;
+  string body = 3;
+}
+
+message PublishReply {
+  int64 id = 1;
+  google.protobuf.Timestamp time = 2;
+  string sender = 3;  // with tokens: the owner of the token
+}
+
+message SubscribeRequest {
+  string topic = 1;
+  // when set: first the stored messages with a bigger id (used to reconnect
+  // after a restart without losing or repeating a message)
+  optional int64 after_id = 2;
+}
+
+message ListTopicsRequest {}
+
+message TopicInfo {
+  string topic = 1;
+  int64 size = 2;
+}
+
+message ListTopicsReply {
+  repeated TopicInfo topics = 1;
+}

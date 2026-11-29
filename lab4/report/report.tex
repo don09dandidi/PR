@@ -1,0 +1,638 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+    \usepackage[utf8]{inputenc}
+    \usepackage[T1]{fontenc}
+    \usepackage{lmodern}
+\else
+    \usepackage{fontspec} % XeLaTeX / LuaLaTeX: Latin Modern with ș, ă
+\fi
+\usepackage[margin=2.5cm,headheight=14.5pt]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{pgfplots}
+\usepackage{subcaption}
+\usepackage{microtype}
+\usepackage{tabularx}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\pgfplotsset{compat=1.18}
+\emergencystretch=3em
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    filecolor=black,
+    urlcolor=blue,
+    pdftitle={Laboratory Work No. 4: A Message Broker},
+    pdfauthor={Strunga Daniel-Ioan}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Laboratory Work No. 4 --- Network Programming}
+\rhead{Strunga Daniel-Ioan}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\definecolor{codebg}{RGB}{250, 250, 250}
+\definecolor{commentgreen}{RGB}{46, 139, 87}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{lightgray},
+    commentstyle=\color{commentgreen}\itshape,
+    keywordstyle=\bfseries\color{blue},
+    showstringspaces=false,
+    tabsize=4,
+    columns=fullflexible,
+    keepspaces=true
+}
+\lstdefinestyle{log}{basicstyle=\ttfamily\scriptsize, language={}, breaklines=true}
+\lstdefinelanguage{proto}{
+    morekeywords={syntax,package,import,service,rpc,returns,stream,message,repeated,optional,int64,string},
+    sensitive=true, morecomment=[l]{//}, morestring=[b]"
+}
+
+\begin{document}
+
+% =========================================================================
+% TITLE PAGE
+% =========================================================================
+\begin{titlepage}
+\begin{center}
+    \vspace*{0.5cm}
+    {\Large \textbf{TECHNICAL UNIVERSITY OF MOLDOVA}}\\[0.2cm]
+    {\large Faculty of Computers, Informatics and Microelectronics}\\[0.15cm]
+    {\large Department of Software Engineering and Automatics}\\[1.5cm]
+
+    \includegraphics[width=4.5cm]{figures/utm_logo.png}\\[1.8cm]
+
+    {\LARGE \textbf{LABORATORY WORK NO. 4}}\\[0.4cm]
+    {\Large \textbf{A Message Broker:}}\\[0.2cm]
+    {\Large \textbf{Publish/Subscribe over HTTP and gRPC}}\\[0.5cm]
+    {\large Course: Network Programming}\\[3.5cm]
+
+    \begin{minipage}{0.48\textwidth}
+        \textbf{Author:}\\
+        Daniel-Ioan \textsc{Strunga}\\
+        Student of group: FAF-242
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.48\textwidth}
+        \begin{flushright}
+            \textbf{Verified by:}\\
+            Lecturer / Supervisor\\
+            Ernest \textsc{Bîtca}
+        \end{flushright}
+    \end{minipage}
+
+    \vfill
+    {\large Chișinău --- 2026}
+\end{center}
+\end{titlepage}
+
+\newpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\tableofcontents
+\newpage
+
+% =========================================================================
+\section{Introduction and Laboratory Objectives}
+% =========================================================================
+
+A message broker is the program in the middle of many distributed systems. Publishers send messages to a named channel, a \emph{topic}; the broker numbers them, keeps them and delivers them to every subscriber of that topic. Publishers and subscribers never talk to each other, only to the broker, so either side can stop, change or multiply without the other noticing. This laboratory work builds such a broker twice: in Part~1 over HTTP, with a REST API, JSON bodies and an answer that stays open for each subscriber; in Part~2 over gRPC, with a contract in Protocol Buffers and a server stream for each subscriber.
+
+The objectives of this laboratory work are:
+\begin{enumerate}
+    \item \textbf{Build a broker without a messaging library}: topics, per-topic ids that start at 1, a delivery queue and a background delivery task (producer-consumer).
+    \item \textbf{Use the HTTP server of the standard library} (\texttt{http.server}, no web framework) for a REST API, and keep an HTTP answer open to push messages to a subscriber.
+    \item \textbf{Serve many clients at the same time} and protect the shared data, so that two publishers never get the same id and never lose a message.
+    \item \textbf{Survive restarts} (Task~2): keep the messages on disk with atomic writes, so that a broker killed at any moment loses no file and the ids go on.
+    \item \textbf{Accept only known publishers} (Task~3): bearer tokens read from a file, with \texttt{401}/\texttt{403} in HTTP and \texttt{Unauthenticated}/\texttt{PermissionDenied} in gRPC.
+    \item \textbf{Move the same broker to gRPC}: write the contract in a \texttt{.proto} file, generate the code, and compare the two ways of talking.
+\end{enumerate}
+
+% =========================================================================
+\section{Hardware and Environment Specifications}
+% =========================================================================
+
+All programs, tests and measurements were run on the laptop of Table~\ref{tab:hardware}. The brokers listen on all interfaces (\texttt{0.0.0.0}), so the same programs work between two computers of one network; the measurements use the loopback interface.
+
+\begin{table}[H]
+\centering
+\caption{System Hardware and Runtime Environment Specifications}
+\label{tab:hardware}
+\vspace{2mm}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Component} & \textbf{Specification / Value} \\
+\midrule
+\textbf{Host Device} & MacBook Air (arm64) \\
+\textbf{Processor (CPU)} & Apple M3, 8 cores (4 performance + 4 efficiency) \\
+\textbf{System Memory (RAM)} & 24 GB unified memory \\
+\textbf{Operating System} & macOS 26.5.2 (build 25F84) \\
+\textbf{Language \& Runtime} & Python 3.14.6 (CPython) \\
+\textbf{Part 1 libraries} & standard library only: \texttt{http.server}, \texttt{urllib}, \texttt{json}, \texttt{threading}, \texttt{queue} \\
+\textbf{Part 2 libraries} & \texttt{grpcio} 1.85.4, \texttt{grpcio-tools} 1.85.4, \texttt{protobuf} 7.36.2 \\
+\textbf{Storage} & internal SSD, APFS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =========================================================================
+\section{Theoretical Background}
+% =========================================================================
+
+\subsection{Publish/Subscribe and the Broker}
+In the publish/subscribe model the senders (publishers) do not address receivers; they address a topic. The receivers (subscribers) declare interest in a topic. The broker decouples them in three ways: in \emph{space} (they do not know each other's addresses), in \emph{time} (a publisher does not wait for anyone to be listening) and in \emph{synchronisation} (publishing does not block until the message is delivered). The price is one more component that must be reliable: if the broker loses a message or gives two messages the same number, nobody else can fix it.
+
+\subsection{HTTP and an Answer That Stays Open}
+HTTP is a request/answer protocol: the client asks, the server answers once. To push messages as they arrive, the server can start an answer and not end it: it sends the status line and the headers, then writes the body piece by piece. Without a \texttt{Content-Length}, an HTTP/1.1 body ends when the server closes the connection, so the client reads it line by line for as long as the connection lives. Each line here is one JSON object (\emph{NDJSON}). Server-Sent Events and chunked transfer encoding are standard variants of the same idea.
+
+\subsection{REST and Status Codes}
+A REST API names resources with paths (\texttt{/topics/grades/messages}) and acts on them with methods (\texttt{POST} creates, \texttt{GET} reads). The status code tells the client the result without parsing the body: \texttt{202 Accepted} says the request was taken but its effect (delivery) happens later; \texttt{400} is a malformed request, \texttt{401} a missing or unknown identity (with a \texttt{WWW-Authenticate} header that names the expected scheme), \texttt{403} a known identity without the right, \texttt{404} an unknown resource, \texttt{405} a wrong method.
+
+\subsection{gRPC and Protocol Buffers}
+gRPC replaces the hand-made agreement on paths, methods, status codes and JSON fields with a \emph{contract}: a \texttt{.proto} file that names the calls and the messages. A compiler (\texttt{protoc}) generates the client stubs and the server base classes from it, in any language; a call then looks like a method call. The messages travel in the binary Protocol Buffers encoding over HTTP/2, which multiplexes many calls on one TCP connection. A call can be \emph{unary} (one request, one answer) or \emph{streaming}: in a server-streaming call the server answers one request with a stream of messages that stays open --- the gRPC form of the open HTTP answer. Errors are status codes (\texttt{INVALID\_ARGUMENT}, \texttt{UNAUTHENTICATED}, \texttt{PERMISSION\_DENIED}\ldots) and the extra data of a call, such as a token, travels in \emph{metadata}, the gRPC form of headers.
+
+\subsection{Producer-Consumer and Race Conditions}
+The requests that publish are producers, the delivery task is the consumer, and a FIFO queue is between them: the producers never wait for the subscribers, and the consumer takes the messages in the order they were queued. Giving an id is a \emph{read-modify-write} on shared data (read the size of the topic, add one, store the message). If two threads do it at the same time without mutual exclusion, both can read the same size and give the same id: a race condition. A lock makes the whole sequence a critical section.
+
+\subsection{Atomic Writes}
+Writing a file in place is not atomic: a process killed in the middle leaves a file that is half old and half new, or empty. The standard remedy is to write the new content to a temporary file in the same directory, flush it to the disk (\texttt{fsync}), and then \emph{rename} it over the old file. On POSIX systems a rename within one file system is atomic: every reader, and the broker after a restart, sees either the complete old file or the complete new one.
+
+% =========================================================================
+\section{System Architecture and Implementation}
+% =========================================================================
+
+The broker logic is written once, in \texttt{broker\_core.py}, and used by both brokers; Part~1 and Part~2 only differ in how the programs talk (Table~\ref{tab:files}).
+
+\begin{table}[H]
+\centering
+\caption{Source files (Python)}
+\label{tab:files}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lrX}
+\toprule
+\textbf{File} & \textbf{Lines} & \textbf{Content} \\
+\midrule
+\texttt{broker\_core.py} & 246 & topics, ids, the delivery queue and thread, subscriptions with outboxes, atomic files, the log \\
+\texttt{auth.py} & 71 & Task 3: tokens file, identification (401) and authorisation (403) \\
+\texttt{http\_broker.py} & 284 & Part 1: \texttt{ThreadingHTTPServer}, routing, errors, the open stream \\
+\texttt{http\_publisher.py}, \texttt{http\_subscriber.py} & 139 & Part 1 console clients (\texttt{urllib}) \\
+\texttt{broker.proto} & 54 & Part 2: the contract \\
+\texttt{broker\_pb2*.py} & 237 & Part 2: generated by \texttt{grpc\_tools.protoc} \\
+\texttt{grpc\_broker.py} & 151 & Part 2: the service, status codes, metadata \\
+\texttt{grpc\_publisher.py}, \texttt{grpc\_subscriber.py} & 114 & Part 2 console clients \\
+\texttt{test\_broker.py} & 430 & 20 end-to-end tests of both parts \\
+\texttt{bench.py} & -- & the measurements of Section~5 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Architecture Overview}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=0.85cm, font=\small, fill=white},
+    arr/.style={-{Stealth[length=2.2mm]}, thick},
+    node distance=0.6cm and 1.0cm]
+    \node[box] (p1) {publisher\\teacher};
+    \node[box, below=0.5cm of p1] (p2) {publisher\\Ana};
+    \node[box, right=1.2cm of p1, yshift=-0.7cm, minimum width=2.7cm, fill=red!7] (pub) {\texttt{publish()}\\under \texttt{Broker.\_lock}:\\id, save, \texttt{queue.put}};
+    \node[box, below=0.9cm of pub, minimum width=2.9cm, fill=gray!10] (disk) {\texttt{data/grades.json}\\(tmp + \texttt{os.replace})};
+    \node[box, right=0.7cm of pub, minimum width=2.1cm, fill=blue!7] (q) {delivery queue\\(FIFO)};
+    \node[box, right=0.6cm of q, fill=gray!10] (d) {delivery\\thread};
+    \node[box, right=0.7cm of d, yshift=1.1cm, fill=blue!7] (o1) {outbox};
+    \node[box, right=0.7cm of d, yshift=-1.1cm, fill=blue!7] (o2) {outbox};
+    \node[box, right=0.45cm of o1] (s1) {stream\\thread};
+    \node[box, right=0.45cm of o2] (s2) {stream\\thread};
+    \draw[arr] (p1) -- (pub);
+    \node[font=\scriptsize, below=0.1cm of p2] {POST / Publish};
+    \draw[arr] (p2) -- (pub);
+    \draw[arr, dashed] (pub) -- node[right, font=\scriptsize] {before the answer} (disk);
+    \draw[arr] (pub) -- (q);
+    \draw[arr] (q) -- (d);
+    \draw[arr] (d) -- (o1);
+    \draw[arr] (d) -- (o2);
+    \draw[arr] (o1) -- (s1);
+    \draw[arr] (o2) -- (s2);
+    \draw[arr, dotted] (pub.north) -- ++(0,0.55) -| node[pos=0.25, above, font=\scriptsize] {202 Accepted / PublishReply at once} (p1.north);
+    \node[font=\scriptsize, below=0.05cm of s2] {to subscriber 2};
+    \node[font=\scriptsize, above=0.05cm of s1] {to subscriber 1};
+\end{tikzpicture}
+\caption{The path of a message. Request threads are the producers, the delivery thread is the consumer. Each subscriber has its own outbox and its own thread that writes to the network, so a slow subscriber never blocks the delivery to the others.}
+\label{fig:arch}
+\end{figure}
+
+The threads and the data they share are listed in Table~\ref{tab:shared}.
+
+\begin{table}[H]
+\centering
+\caption{Shared data and what protects it}
+\label{tab:shared}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Shared data} & \textbf{Protection} \\
+\midrule
+messages of every topic (and so the next id) & \texttt{Broker.\_lock}: id, save and \texttt{queue.put} are one critical section \\
+subscribers of every topic & \texttt{Broker.\_lock}; the delivery thread takes a copy of the set before writing \\
+the delivery queue & \texttt{queue.Queue} (thread-safe FIFO) \\
+the outbox of one subscriber & \texttt{queue.Queue}; filled by the delivery thread, emptied by the subscriber's thread \\
+the file of a topic & written only under \texttt{Broker.\_lock}; replaced atomically \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Task 1: Publish and Deliver}
+
+\textbf{Publishing.} \texttt{Broker.publish()} validates the topic (1--64 letters, digits, \texttt{-} or \texttt{\_}, which is also a safe file name), the sender and the body, and then, under one lock: computes the id as the size of the topic plus one, takes the time, saves the topic, appends the message and puts it in the delivery queue. Because the \texttt{put} is inside the lock, the queue holds the messages of a topic in id order. The request thread then answers at once --- \texttt{202 Accepted} with the message in Part~1, a \texttt{PublishReply} with the id and time in Part~2 --- without waiting for any subscriber.
+
+\begin{lstlisting}[language=Python]
+with self._lock:
+    messages = self._topics.get(topic, [])
+    msg = Message(len(messages) + 1, topic, sender, body, now_iso())
+    self._save(topic, messages + [msg])   # on disk before the answer
+    self._topics[topic] = messages + [msg]
+    self._queue.put(msg)                  # queue in id order
+\end{lstlisting}
+
+\textbf{Delivering.} One background thread takes the messages out of the queue and gives each one to every subscriber of its topic. It does not write to the network itself: it puts the message into the subscriber's \emph{outbox}, and the thread that serves that subscriber's connection takes it out and writes it. A subscriber that reads slowly therefore only delays itself; if more than 1000 messages wait in its outbox it is considered too slow and forgotten. A subscriber that is gone is forgotten when a write to it fails (HTTP) or when its call ends (gRPC, \texttt{context.add\_callback}).
+
+\textbf{The HTTP stream.} \texttt{GET /topics/\{topic\}/stream} answers \texttt{200 OK} with \texttt{Content-Type: application/x-ndjson}, \texttt{Connection: close} and no \texttt{Content-Length}, then writes one JSON line per message. When no message arrives for 15~s it writes an empty line: a heartbeat that makes a vanished subscriber visible (the write fails) and that the subscriber ignores. The header \texttt{X-Last-Id} gives the last id of the topic at subscribe time, and \texttt{?after=N} asks first for the stored messages with a bigger id; the subscriber uses both to reconnect without losing or repeating a message (Task~2).
+
+\textbf{Concurrency.} \texttt{ThreadingHTTPServer} serves every connection in its own thread; a subscriber's thread stays in \texttt{stream()} while the subscriber is connected. The gRPC server runs every call in a thread of a pool (\texttt{--workers}, 100 by default); a \texttt{Subscribe} call holds its thread for as long as the stream is open.
+
+\textbf{Errors and log.} Every request goes through \texttt{handle\_safely()}: a \texttt{BrokerError} becomes \texttt{400}/\texttt{401}/\texttt{403}, an HTTP-level problem \texttt{404}/\texttt{405}/\texttt{411}/\texttt{413}, and any unexpected exception \texttt{500}; each is logged and the broker goes on. Even requests that \texttt{http.server} itself cannot parse are answered in JSON and logged. Every request and every delivery writes one line with the time, the client, the topic, the message id and the result:
+
+\begin{lstlisting}[style=log]
+2026-11-29 20:42:56.400 PUBLISH     client=127.0.0.1:52627       topic=grades     id=1     202 Accepted, sender=teacher
+2026-11-29 20:42:56.400 DELIVER     client=127.0.0.1:52626       topic=grades     id=1     delivered
+2026-11-29 20:42:56.445 PUBLISH     client=127.0.0.1:52630       topic=grades     id=-     400 Bad Request: the body is not valid JSON
+2026-11-29 20:42:56.469 DELETE      client=127.0.0.1:52634       topic=-          id=-     405 Method Not Allowed: only GET and POST
+\end{lstlisting}
+
+\textbf{The clients.} The publisher takes the broker address, the topic and the user's name, and publishes every line typed; it retries when the broker does not answer (for example while it restarts). The subscriber takes the broker address and the topic and prints \texttt{[grades] teacher: Lab 3 grades are online}; when the connection is lost it reconnects every 2~s with \texttt{after} = the last id it printed.
+
+\subsection{Task 2: Restarts}
+Each topic is one file, \texttt{data/<topic>.json}, with all its messages. \texttt{\_save()} writes the new content to \texttt{<topic>.json.tmp}, calls \texttt{fsync} so the bytes are on the disk and not only in the cache, and then \texttt{os.replace()}s the old file. At start, the broker deletes any \texttt{.tmp} left by a killed process (the old file next to it is complete) and loads every topic, so the next id is the size plus one. The message is saved \emph{before} the publisher gets its answer: a publisher that saw \texttt{202} knows that its message survives a restart.
+
+\begin{lstlisting}[language=Python]
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"topic": topic, "messages": [m.to_dict() for m in messages]}, f)
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, path)   # atomic: the old file or the new one, never half
+\end{lstlisting}
+
+Rewriting the whole topic costs time proportional to its size; for a laboratory broker this keeps the code short and makes the atomicity obvious. A production broker would append to a log file and compact it from time to time.
+
+\subsection{Task 3: Strangers}
+\texttt{tokens.json} lists, for every token, the name of its publisher and the topics it may publish to (\texttt{"*"} = all). For a publish, the broker reads \texttt{Authorization: Bearer <token>} (HTTP header or gRPC metadata) and checks, in order: a missing, malformed or unknown token gives \texttt{401 Unauthorized} with \texttt{WWW-Authenticate: Bearer realm="broker"} (gRPC: \texttt{UNAUTHENTICATED}); a known token with a topic outside its list gives \texttt{403 Forbidden} (gRPC: \texttt{PERMISSION\_DENIED}). Two further decisions:
+\begin{itemize}
+    \item With tokens, the \emph{sender} of a message is the owner of the token, not the name sent by the client, so a publisher cannot pretend to be somebody else.
+    \item Tokens are compared with \texttt{hmac.compare\_digest}, whose time does not depend on where two strings differ, so the answer time reveals nothing about a valid token.
+\end{itemize}
+Subscribing and listing the topics need no token: the task restricts who may \emph{publish}.
+
+\subsection{Part 2: The Contract}
+The contract extends the one given in the assignment with the messages left to design (Listing~\ref{lst:proto}). \texttt{SubscribeRequest.after\_id} is \texttt{optional}, so the server can tell ``not set'' (only new messages) from 0 (the whole history). \texttt{PublishReply} returns the id and the time, and the sender actually recorded (which differs from the request when a token decides it).
+
+\begin{lstlisting}[language=proto, caption={The messages added to the given contract (\texttt{broker.proto})}, label={lst:proto}]
+message PublishRequest   { string topic = 1; string sender = 2; string body = 3; }
+message PublishReply     { int64 id = 1; google.protobuf.Timestamp time = 2; string sender = 3; }
+message SubscribeRequest { string topic = 1; optional int64 after_id = 2; }
+message ListTopicsRequest {}
+message TopicInfo        { string topic = 1; int64 size = 2; }
+message ListTopicsReply  { repeated TopicInfo topics = 1; }
+\end{lstlisting}
+
+The service \texttt{BrokerService} implements the three calls on the same \texttt{Broker} object. \texttt{Subscribe} is a Python generator: it sends the last id in the initial metadata (\texttt{last-id}), then \texttt{yield}s the messages of its outbox while \texttt{context.is\_active()}. The clients use \texttt{wait\_for\_ready=True}, so during a broker restart a call waits for the broker instead of failing at once, and keepalive pings every 20~s find a connection whose peer has disappeared.
+
+\begin{table}[H]
+\centering
+\caption{The same task in the two parts}
+\label{tab:compare}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lXX}
+\toprule
+ & \textbf{Part 1: HTTP} & \textbf{Part 2: gRPC} \\
+\midrule
+agreement & by hand: paths, methods, JSON fields, status codes & \texttt{broker.proto}; code generated \\
+publish & \texttt{POST /topics/t/messages} $\rightarrow$ \texttt{202} & \texttt{Publish()} $\rightarrow$ \texttt{PublishReply} \\
+subscribe & \texttt{GET .../stream}, open answer, NDJSON lines & \texttt{Subscribe()}, server stream of \texttt{Message} \\
+encoding & JSON text, HTTP/1.1 & Protocol Buffers binary, HTTP/2 \\
+token & header \texttt{Authorization} & metadata \texttt{authorization} \\
+refused & \texttt{401} + \texttt{WWW-Authenticate} / \texttt{403} & \texttt{UNAUTHENTICATED} / \texttt{PERMISSION\_DENIED} \\
+invalid & \texttt{400} with \texttt{\{"error": ...\}} & \texttt{INVALID\_ARGUMENT} with details \\
+dead peer & failed write (15~s heartbeat) & call ends, keepalive pings \\
+time field & ISO 8601 string & \texttt{google.protobuf.Timestamp} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =========================================================================
+\section{Experimental Results}
+% =========================================================================
+
+\subsection{Functional Scenario}
+\textbf{Part 1.} An HTTP broker on port 8080, two subscribers of \texttt{grades} and a publisher \texttt{teacher}; then invalid requests with \texttt{curl}:
+
+\begin{lstlisting}[style=log]
+$ printf 'Lab 3 grades are online\nsecond\n' | python3 http_publisher.py http://127.0.0.1:8080 grades teacher
+  sent #1 at 2026-11-29T18:42:56.399Z
+  sent #2 at 2026-11-29T18:42:56.401Z
+$ curl -s -XPOST -d '{bad' localhost:8080/topics/grades/messages
+{"error": "the body is not valid JSON"}
+$ curl -s localhost:8080/topics
+{"topics": [{"topic": "grades", "size": 2}]}
+
+subscriber 1 and subscriber 2:
+[grades] teacher: Lab 3 grades are online
+[grades] teacher: second
+\end{lstlisting}
+
+After stopping the broker and starting it again on the same data folder, the next publish got \texttt{\#3} and a subscriber with \texttt{--from 0} printed all three messages.
+
+\textbf{Task 3 over HTTP} (broker started with \texttt{--tokens tokens.json}; Ana may publish only to \texttt{news}):
+\begin{lstlisting}[style=log]
+$ curl -si -XPOST localhost:8080/topics/news/messages -d '{"sender":"x","body":"hi"}'
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer realm="broker"
+{"error": "a token is needed: Authorization: Bearer <token>"}
+$ curl -si -XPOST localhost:8080/topics/grades/messages -H "Authorization: Bearer $ANA" -d ...
+HTTP/1.1 403 Forbidden
+{"error": "'Ana' may not publish to 'grades'"}
+$ curl -si -XPOST localhost:8080/topics/news/messages -H "Authorization: Bearer $ANA" \
+       -d '{"sender":"teacher","body":"Library closes at 18:00"}'
+HTTP/1.1 202 Accepted
+{"id": 1, "topic": "news", "sender": "Ana", "body": "Library closes at 18:00", "time": "2026-11-29T18:47:18.236Z"}
+\end{lstlisting}
+The last request claimed to be \texttt{teacher}; the broker recorded the owner of the token, \texttt{Ana}.
+
+\textbf{Part 2, with tokens and a restart in the middle.} A gRPC broker, two subscribers, the publisher \texttt{teacher}, a publisher without token and Ana on \texttt{grades}; then the broker was stopped and started again and \texttt{teacher} published once more:
+\begin{lstlisting}[style=log]
+$ printf 'Lab 3 grades are online\nLab 4 defense on Monday\n' | grpc_publisher.py 127.0.0.1:50051 grades teacher --token $T
+  sent #1 at 2026-11-29T18:47:05.176Z
+  sent #2 at 2026-11-29T18:47:05.179Z
+$ echo hi | grpc_publisher.py 127.0.0.1:50051 grades mallory
+  refused: UNAUTHENTICATED a token is needed: Authorization: Bearer <token>
+$ echo hi | grpc_publisher.py 127.0.0.1:50051 grades Ana --token $ANA
+  refused: PERMISSION_DENIED 'Ana' may not publish to 'grades'
+            ... broker restarted ...
+$ echo "after restart" | grpc_publisher.py 127.0.0.1:50051 grades teacher --token $T
+  sent #3 at 2026-11-29T18:47:10.132Z
+
+subscriber 1:
+-- subscribed to [grades] (after #0)
+[grades] teacher: Lab 3 grades are online
+[grades] teacher: Lab 4 defense on Monday
+-- connection lost (UNAVAILABLE)
+-- reconnecting in 2 s
+-- subscribed to [grades] (after #2)
+[grades] teacher: after restart
+\end{lstlisting}
+
+The broker's log of the same run shows a line for every request and delivery, the refused publishes, the reload of the topic and the subscribers coming back with \texttt{after 2}:
+\begin{lstlisting}[style=log]
+20:47:05.176 PUBLISH     client=127.0.0.1:58464  topic=grades  id=1  OK, sender=teacher
+20:47:05.178 DELIVER     client=127.0.0.1:58462  topic=grades  id=1  delivered
+20:47:05.179 DELIVER     client=127.0.0.1:58461  topic=grades  id=1  delivered
+20:47:05.316 PUBLISH     client=127.0.0.1:58466  topic=grades  id=-  UNAUTHENTICATED: a token is needed: ...
+20:47:05.444 PUBLISH     client=127.0.0.1:58468  topic=grades  id=-  PERMISSION_DENIED: 'Ana' may not publish to 'grades'
+20:47:07.115 loaded 1 topics from .../g: grades (2)
+20:47:07.981 SUBSCRIBE   client=127.0.0.1:58471  topic=grades  id=-  OK, stream open (last id 2, history after 2)
+20:47:10.133 PUBLISH     client=127.0.0.1:58474  topic=grades  id=3  OK, sender=teacher
+20:47:10.135 DELIVER     client=127.0.0.1:58472  topic=grades  id=3  delivered
+\end{lstlisting}
+
+\subsection{Automated Tests}
+\texttt{test\_broker.py} starts real brokers on free ports in the test process and talks to them with real HTTP and gRPC clients. All 20 tests pass in about 9~s (Table~\ref{tab:tests}).
+
+\begin{table}[H]
+\centering
+\caption{End-to-end tests}
+\label{tab:tests}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Group} & \textbf{What is checked} \\
+\midrule
+HTTP Task 1 (7) & 202 with id and time, ids per topic; two subscribers get messages 1--20 in order, a subscriber of another topic gets nothing; 2 publishers $\times$ 100 at once give ids 1--200 exactly, and each publisher's messages keep their order; a closed subscriber is forgotten and the other still gets everything; topic sizes; 11 kinds of bad request (400, 404, 405, 413) and non-HTTP garbage, after which the broker still works; Unicode \\
+HTTP Task 2 (3) & after a restart the topics and sizes are back, the next id is 4, a subscriber with \texttt{after=1} gets 2, 3, 4; a half-written \texttt{.tmp} is ignored and deleted; the file is replaced (new inode), not rewritten \\
+HTTP Task 3 (4) & no token, unknown token, \texttt{Basic} scheme, empty token $\rightarrow$ 401 + \texttt{WWW-Authenticate}; wrong topic $\rightarrow$ 403; good token publishes as its owner; subscribing needs no token \\
+gRPC (6) & stream delivery to two subscribers in order; 2 $\times$ 100 concurrent publishes give ids 1--200; a cancelled stream is forgotten; \texttt{ListTopics} and \texttt{INVALID\_ARGUMENT}; restart keeps ids and \texttt{after\_id}; \texttt{UNAUTHENTICATED} / \texttt{PERMISSION\_DENIED} / owner as sender \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Two Publishers at Once: With and Without the Lock}
+To show what \texttt{Broker.\_lock} prevents, 2, 4 and 8 threads published 50 messages each to the same topic at the same moment (\texttt{bench.py race}). The same was repeated with \texttt{UnsafeBroker}, a class that exists only in \texttt{bench.py} and does the same steps without the lock.
+
+\begin{table}[H]
+\centering
+\caption{Concurrent publishes, 50 per publisher}
+\label{tab:race}
+\vspace{2mm}
+\small
+\begin{tabular}{c|ccc|cccc}
+\toprule
+ & \multicolumn{3}{c|}{\textbf{With \texttt{Broker.\_lock}}} & \multicolumn{4}{c}{\textbf{Without the lock}} \\
+\textbf{Publishers} & \textbf{Answered} & \textbf{Distinct ids} & \textbf{Stored} & \textbf{Answered} & \textbf{Distinct ids} & \textbf{Stored} & \textbf{Failed} \\
+\midrule
+2 & 100 & 100 & 100 & 81  & 43 & 43 & 19 \\
+4 & 200 & 200 & 200 & 102 & 48 & 48 & 98 \\
+8 & 400 & 400 & 400 & 150 & 46 & 46 & 250 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.72\textwidth, height=5.2cm,
+    ybar, bar width=10pt,
+    xlabel={Publishers (50 messages each)}, ylabel={Messages stored},
+    symbolic x coords={2,4,8}, xtick=data,
+    ymin=0, ymax=450,
+    legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=-1},
+    grid=major, grid style={line width=.1pt, draw=gray!30},
+    tick label style={font=\footnotesize}, label style={font=\small},
+    nodes near coords, every node near coord/.append style={font=\tiny},
+]
+    \addplot[fill=blue!60!black] coordinates {(2,100) (4,200) (8,400)};
+    \addlegendentry{With the lock}
+    \addplot[fill=red!70!black] coordinates {(2,43) (4,48) (8,46)};
+    \addlegendentry{Without the lock}
+\end{axis}
+\end{tikzpicture}
+\caption{Messages that survive on disk. Without the lock most messages are lost, whatever the number of publishers.}
+\label{fig:race}
+\end{figure}
+
+With the lock, every message got its own id and was stored. Without it, two failures appear. First, threads read the same topic size while another thread was still writing the file, so several messages got the same id and overwrote each other: with 8 publishers, 150 publishes were answered as successful but only 46 distinct ids exist. Second, all threads used the same temporary file name, so one thread's \texttt{os.replace} moved the file that another thread was about to rename, and that publish failed with \texttt{FileNotFoundError}. The lock is what makes ``read the size, write the file, append'' one step.
+
+\subsection{Killing the Broker While It Writes}
+\texttt{bench.py kill} starts the real HTTP broker as a separate process, publishes from 4 threads as fast as possible, kills the broker with \texttt{SIGKILL} at a random moment between 0.2 and 0.6~s, and then loads the data folder like a restarted broker. This was repeated 20 times on the same folder (1\,425 messages at the end), and the whole run of 20 rounds was then repeated once more.
+
+\begin{table}[H]
+\centering
+\caption{\texttt{kill -9} during publishing: two runs of 20 rounds each}
+\label{tab:kill}
+\vspace{2mm}
+\small
+\begin{tabular}{lr}
+\toprule
+\textbf{Check} & \textbf{Result} \\
+\midrule
+messages answered with \texttt{202} but missing or different after the restart & 0 and 0 \\
+rounds in which the stored ids were not exactly $1..n$ & 0 and 0 \\
+messages on disk that the publisher never saw answered & 1 and 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+No acknowledged message was ever lost and no file was ever damaged (a damaged file would have shown up as lost messages, since the broker skips a file it cannot read). In one of the 40 rounds the disk held one message that its publisher had not seen acknowledged: the broker was killed after \texttt{os.replace} but before the \texttt{202} reached the publisher. This is the expected edge of ``save, then answer'': the message is safe, but its publisher does not know it. A publisher that retries in that situation could publish it twice; avoiding that would need an idempotency key chosen by the publisher.
+
+\subsection{HTTP and gRPC: Throughput and Latency}
+\textbf{Throughput} (\texttt{bench.py throughput}): 1, 2, 4 and 8 publishers sent 200 messages each to a fresh topic, each publisher waiting for the answer to one message before sending the next.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.72\textwidth, height=5.4cm,
+    xlabel={Publishers at once}, ylabel={Publishes per second},
+    xmode=log, log basis x=2, xtick={1,2,4,8}, xticklabels={1,2,4,8},
+    ymin=0, ymax=800,
+    legend style={font=\scriptsize, at={(0.97,0.97)}, anchor=north east},
+    grid=major, grid style={line width=.1pt, draw=gray!30},
+    tick label style={font=\footnotesize}, label style={font=\small},
+]
+    \addplot[mark=*, thick, blue!70!black] coordinates {(1,663) (2,413) (4,347) (8,191)};
+    \addlegendentry{HTTP (Part 1)}
+    \addplot[mark=square*, thick, orange!80!black] coordinates {(1,722) (2,633) (4,344) (8,185)};
+    \addlegendentry{gRPC (Part 2)}
+\end{axis}
+\end{tikzpicture}
+\caption{Publishes per second. More publishers do not help, because every publish writes and \texttt{fsync}s its topic under one lock; with 8 publishers the topic grows to 1600 messages and each write is larger.}
+\label{fig:throughput}
+\end{figure}
+
+With one publisher, gRPC is about 9\% faster (722 vs.\ 663 publishes/s): it reuses one HTTP/2 connection and sends binary messages, while \texttt{urllib} opens a new TCP connection and parses text headers for every publish. With more publishers both are limited by the same thing, the disk: every publish rewrites and \texttt{fsync}s the topic while holding the lock, and the topic grows during the run. This is the cost of the guarantee of Table~\ref{tab:kill}; the protocol hardly matters.
+
+\textbf{Latency} (\texttt{bench.py latency}): one subscriber, 300 messages published 5~ms apart, measured from the start of the publish to the moment the subscriber read the message.
+
+\begin{table}[H]
+\centering
+\caption{Publish-to-subscriber latency, 300 messages}
+\label{tab:latency}
+\vspace{2mm}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Broker} & \textbf{Received} & \textbf{Median} & \textbf{95th percentile} & \textbf{Max} \\
+\midrule
+HTTP (Part 1) & 300/300 & 5.50 ms & 13.11 ms & 29.36 ms \\
+gRPC (Part 2) & 300/300 & 5.36 ms & 9.99 ms  & 79.08 ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Both deliver every message in a few milliseconds; most of that time is the \texttt{fsync} before the message enters the queue. gRPC has a lower 95th percentile; its single maximum of 79~ms is one outlier of the run.
+
+% =========================================================================
+\section{Questions for the Defense}
+% =========================================================================
+
+\subsection{Why does a publish answer 202 and not 200 or 201?}
+\texttt{202 Accepted} means that the request was taken but its effect is not finished. The message has its id and is on disk, but its delivery happens later, in the background, and may reach zero or many subscribers. The publisher must not wait for them: that is the decoupling a broker exists for.
+
+\subsection{Where is the producer-consumer pattern?}
+Twice. The request threads that publish are producers and the delivery thread is the consumer of the delivery queue. Then the delivery thread is the producer and each subscriber's connection thread the consumer of that subscriber's outbox. The second queue is what keeps a slow subscriber from delaying the others.
+
+\subsection{How do two publishers never get the same id?}
+The id is the size of the topic plus one, and reading the size, saving the file, appending and queueing happen in one critical section under \texttt{Broker.\_lock}. Table~\ref{tab:race} shows the result with and without it.
+
+\subsection{What happens if the broker is killed during a write?}
+The new content goes to \texttt{<topic>.json.tmp}; only after \texttt{fsync} is it renamed over \texttt{<topic>.json}, and a rename is atomic. A kill before the rename leaves the old file intact and a stray \texttt{.tmp}, which the next start deletes. A kill after it leaves the new file. Table~\ref{tab:kill} tests this 40 times.
+
+\subsection{How does a subscriber not miss messages during a restart?}
+It remembers the id of the last message it printed. When the connection drops it reconnects with \texttt{?after=<id>} (gRPC: \texttt{after\_id}), and the broker first sends the stored messages with a bigger id, then the new ones. The broker registers the subscriber and reads the stored messages under the same lock, and the delivery thread skips ids the subscriber already received this way, so nothing is missed and nothing is shown twice.
+
+\subsection{What is the difference between 401 and 403?}
+\texttt{401 Unauthorized} means ``I do not know who you are'': no token, a malformed header or an unknown token. The \texttt{WWW-Authenticate: Bearer} header tells the client which scheme to use. \texttt{403 Forbidden} means ``I know who you are, and you may not do this'': a valid token for a topic not in its list. gRPC has the same two codes, \texttt{UNAUTHENTICATED} and \texttt{PERMISSION\_DENIED}.
+
+\subsection{What did gRPC change and what did it not?}
+It changed how the programs talk: the contract replaces the hand-written paths, status codes and JSON, the clients are generated, the data is binary over HTTP/2, the stream is a first-class call, and the token moves to metadata. It did not change the broker: \texttt{broker\_core.py} and \texttt{auth.py} are used unchanged by both parts.
+
+% =========================================================================
+\section{Conclusions}
+% =========================================================================
+
+A message broker, a publisher and a subscriber were implemented in Python twice: over HTTP with the standard library only, and over gRPC from a shared \texttt{.proto} contract. All three tasks of both parts were completed and verified by a functional scenario, 20 end-to-end tests and measurements:
+\begin{enumerate}
+    \item \textbf{Publish and deliver}: a publish gets its id, time and \texttt{202}/\texttt{PublishReply} at once, and a background delivery thread hands each message to every subscriber in id order. A per-subscriber outbox and thread keep a slow or dead subscriber from delaying the others, and the broker forgets it when it can no longer write to it. 2 publishers $\times$ 100 concurrent publishes got exactly ids 1--200 in both parts; without the lock up to 104 of 150 answered messages were lost.
+    \item \textbf{Restarts}: atomic writes (temporary file, \texttt{fsync}, \texttt{os.replace}) and saving before answering meant that in 40 \texttt{kill -9} rounds no acknowledged message was lost, no file was damaged and the ids always continued. Subscribers reconnect with the last id they saw and lose nothing.
+    \item \textbf{Strangers}: tokens from a file give \texttt{401} with \texttt{WWW-Authenticate: Bearer} or \texttt{UNAUTHENTICATED} for unknown publishers, and \texttt{403} or \texttt{PERMISSION\_DENIED} for forbidden topics. The owner of the token is recorded as the sender.
+    \item \textbf{HTTP vs.\ gRPC}: the same core served both. gRPC was about 9\% faster for a single publisher thanks to one reused HTTP/2 connection, but with concurrent publishers the disk writes, not the protocol, set the limit. The main gain of gRPC is the contract: the clients cannot disagree with the broker on a field name or a status code.
+\end{enumerate}
+
+% =========================================================================
+\section{Source Code and Run Instructions}
+% =========================================================================
+
+The source code is available in the repository:
+\begin{center}
+\url{https://github.com/don09dandidi/PR}
+\end{center}
+
+\subsection{Run Commands}
+Requirements: Python 3.10 or newer. Part~1 needs nothing else; Part~2 needs \texttt{grpcio} and \texttt{grpcio-tools} (\texttt{requirements.txt}). Commands are run from the \texttt{lab4} directory.
+
+\begin{lstlisting}[language=bash]
+cd lab4
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# Part 1 (HTTP); add --tokens tokens.json for Task 3
+python3 http_broker.py 8080
+python3 http_subscriber.py http://127.0.0.1:8080 grades          # any number
+python3 http_publisher.py  http://127.0.0.1:8080 grades teacher [--token <token>]
+
+# Part 2 (gRPC)
+.venv/bin/python grpc_broker.py 50051 [--tokens tokens.json]
+.venv/bin/python grpc_subscriber.py 127.0.0.1:50051 grades
+.venv/bin/python grpc_publisher.py  127.0.0.1:50051 grades teacher [--token <token>]
+
+# From another computer: use the broker computer's IP instead of 127.0.0.1
+
+# Regenerate the gRPC code after changing broker.proto
+.venv/bin/python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. broker.proto
+
+# Tests and measurements
+.venv/bin/python -m unittest -v test_broker.py
+.venv/bin/python bench.py race | throughput | latency | kill
+\end{lstlisting}
+
+\end{document}

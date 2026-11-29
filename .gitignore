@@ -32,3 +32,9 @@ lab1/generate_charts.py
 # Lab 2: the saved stock
 lab2/stock.json
 lab2/stock.tmp
+
+# Lab 4: virtual env, saved messages and logs of the brokers
+lab4/.venv/
+lab4/data-http/
+lab4/data-grpc/
+!lab4/requirements.txt
