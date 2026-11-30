@@ -20,7 +20,7 @@ is used only for AES-GCM, which the Python standard library does not have.
 | `chat.py` | the chat (the whole program) |
 | `test_chat.py` | 14 end-to-end tests: real peers as processes, real UDP |
 | `requirements.txt` | `cryptography` (for AES-GCM) |
-| `REPORT.md` | design, test results, answers to all the questions |
+| `report/` | the report (`report.tex`, compiled `raport.pdf`): design, tests, answers to all the questions |
 
 ## Install
 

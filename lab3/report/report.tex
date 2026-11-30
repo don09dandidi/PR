@@ -1,0 +1,639 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+    \usepackage[utf8]{inputenc}
+    \usepackage[T1]{fontenc}
+    \usepackage{lmodern}
+\else
+    \usepackage{fontspec} % XeLaTeX / LuaLaTeX: Latin Modern with ș, ă
+\fi
+\usepackage[margin=2.5cm,headheight=14.5pt]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{tikz}
+\usepackage{microtype}
+\usepackage{tabularx}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\emergencystretch=3em
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    filecolor=black,
+    urlcolor=blue,
+    pdftitle={Laboratory Work No. 3: A Local Network Chat},
+    pdfauthor={Adrian Mutu}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Laboratory Work No. 3 --- Network Programming}
+\rhead{Adrian Mutu}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\definecolor{codebg}{RGB}{250, 250, 250}
+\definecolor{commentgreen}{RGB}{46, 139, 87}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{lightgray},
+    commentstyle=\color{commentgreen}\itshape,
+    keywordstyle=\bfseries\color{blue},
+    showstringspaces=false,
+    tabsize=4,
+    columns=fullflexible,
+    keepspaces=true
+}
+\lstdefinestyle{log}{basicstyle=\ttfamily\scriptsize, language={}, breaklines=true}
+
+\begin{document}
+
+% =========================================================================
+% TITLE PAGE
+% =========================================================================
+\begin{titlepage}
+\begin{center}
+    \vspace*{0.5cm}
+    {\Large \textbf{TECHNICAL UNIVERSITY OF MOLDOVA}}\\[0.2cm]
+    {\large Faculty of Computers, Informatics and Microelectronics}\\[0.15cm]
+    {\large Department of Software Engineering and Automatics}\\[1.5cm]
+
+    \includegraphics[width=4.5cm]{figures/utm_logo.png}\\[1.8cm]
+
+    {\LARGE \textbf{LABORATORY WORK NO. 3}}\\[0.4cm]
+    {\Large \textbf{A Local Network Chat:}}\\[0.2cm]
+    {\Large \textbf{Peer-to-Peer over UDP Sockets}}\\[0.5cm]
+    {\large Course: Network Programming}\\[3.5cm]
+
+    \begin{minipage}{0.48\textwidth}
+        \textbf{Author:}\\
+        Adrian \textsc{Mutu}\\
+        Student of group: FAF-242
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.48\textwidth}
+        \begin{flushright}
+            \textbf{Verified by:}\\
+            Lecturer / Supervisor\\
+            Ernest \textsc{Bîtca}
+        \end{flushright}
+    \end{minipage}
+
+    \vfill
+    {\large Chișinău --- 2026}
+\end{center}
+\end{titlepage}
+
+\newpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\tableofcontents
+\newpage
+
+% =========================================================================
+\section{Introduction and Laboratory Objectives}
+% =========================================================================
+
+Most network programs have a server that everybody connects to. This laboratory work builds a chat for the local network that has none: every running copy of the program is a \emph{peer} that both sends and receives, and the peers talk to each other directly with UDP datagrams. A message for the general channel reaches everybody with a single datagram, sent to a multicast group (or as a broadcast); a private message is sent only to the endpoint of its receiver. Without a server, the peers must also find each other, notice who leaves, keep the names unique and, at the last level, protect the private messages so that nobody outside the chat can read them.
+
+The objectives of this laboratory work are:
+\begin{enumerate}
+    \item \textbf{Use the socket API directly} --- \texttt{socket}, \texttt{bind}, \texttt{sendto}, \texttt{recvfrom}, \texttt{setsockopt}, \texttt{close} --- with no wrapper and no library for chat, messaging or discovery.
+    \item \textbf{Task 1, the general channel}: one datagram for everybody, received by every peer, also by several peers on the same computer, and shown once to its author.
+    \item \textbf{Task 2, who is online}: find the other peers without a server within a second, keep the names unique, and notice the peers that leave or die.
+    \item \textbf{Task 3, private messages}: one datagram to one peer only, even when several peers share a computer and a port.
+    \item \textbf{Task 4, secure private messages}: derive a key from a shared passphrase with a key-derivation function and encrypt every private message with it.
+    \item \textbf{Robustness}: a log line for every datagram sent, received or dropped, and no crash on any datagram that is not a valid message of the chat.
+\end{enumerate}
+
+% =========================================================================
+\section{Hardware and Environment Specifications}
+% =========================================================================
+
+The chat, the tests and the measurements were run on the laptop of Table~\ref{tab:hardware}. The peers bind to all interfaces (\texttt{0.0.0.0}) and send to the multicast group \texttt{239.255.42.99} on the Wi-Fi interface (\texttt{en0}, address \texttt{172.18.14.254/20}).
+
+\begin{table}[H]
+\centering
+\caption{System Hardware and Runtime Environment Specifications}
+\label{tab:hardware}
+\vspace{2mm}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Component} & \textbf{Specification / Value} \\
+\midrule
+\textbf{Host Device} & MacBook Air (Mac16,12, arm64) \\
+\textbf{Processor (CPU)} & Apple M4, 10 cores (4 performance + 6 efficiency) \\
+\textbf{System Memory (RAM)} & 16 GB unified memory \\
+\textbf{Operating System} & macOS 15.6 (build 24G84) \\
+\textbf{Language \& Runtime} & Python 3.9.6 (CPython) \\
+\textbf{Network} & standard library only: \texttt{socket}, \texttt{select}, \texttt{struct}, \texttt{json}, \texttt{threading} \\
+\textbf{Cryptography} & \texttt{hashlib} (PBKDF2), \texttt{cryptography} 50.0.2 (AES-GCM) \\
+\textbf{Network interface} & Wi-Fi \texttt{en0}, MTU 1500 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =========================================================================
+\section{Theoretical Background}
+% =========================================================================
+
+\subsection{UDP}
+UDP adds to IP only two things: port numbers, which select the socket on the receiving computer, and an optional checksum. Its unit is the \emph{datagram}: one \texttt{sendto} produces one datagram, which arrives whole or not at all, and one \texttt{recvfrom} returns exactly one datagram. There is no connection: no handshake before the first datagram, no state on either side, and nothing is sent when a program stops. Datagrams can be lost, duplicated or reordered, and the sender is never told. In exchange, a datagram can be addressed to many receivers at once, which TCP cannot do.
+
+\subsection{Unicast, Broadcast and Multicast}
+A \emph{unicast} datagram has the address of one host. A \emph{broadcast} datagram is addressed to every host of the subnet --- the limited broadcast \texttt{255.255.255.255} or the directed broadcast of the subnet, e.g.\ \texttt{192.168.1.255}; the sender must set \texttt{SO\_BROADCAST}, every host receives and processes it, and routers do not forward it. A \emph{multicast} datagram is addressed to a group (\texttt{224.0.0.0/4}); only the hosts that joined the group (\texttt{IP\_ADD\_MEMBERSHIP}, announced to the network with IGMP) process it, and it crosses routers only if its TTL and the routers allow. The block \texttt{239.0.0.0/8} is administratively scoped, meant for use inside one organisation.
+
+\subsection{Sockets That Share a Port}
+Normally a second \texttt{bind} to a port in use fails with \emph{Address already in use}. The options \texttt{SO\_REUSEADDR} and \texttt{SO\_REUSEPORT}, set before \texttt{bind}, let several sockets bind the same port. For a multicast or broadcast datagram, the kernel then gives a copy to \emph{every} socket bound to the port; a unicast datagram, however, is delivered to only one of them. A socket bound to \texttt{0.0.0.0} (\texttt{INADDR\_ANY}) receives datagrams for any address of the computer, including the group and broadcast addresses; a socket bound to one IP receives only datagrams addressed to that IP.
+
+\subsection{Discovery Without a Server: Soft State}
+Without a server, every peer keeps its own list of the others. The list is \emph{soft state}: an entry lives only while it is refreshed. A peer announces itself when it starts, says it is still there at a fixed interval (a \emph{heartbeat}) and says goodbye when it leaves; an entry that is not refreshed for several intervals is removed. Because UDP has no connection, a timeout is the only way to notice a peer that died without saying goodbye.
+
+\subsection{Key Derivation and Authenticated Encryption}
+A cipher needs a key of a fixed size made of random-looking bytes; a passphrase is neither. A \emph{key-derivation function} such as PBKDF2 turns a passphrase and a salt into a key of any size by applying a pseudo-random function (HMAC-SHA256) many times; the iterations make every guess of an attacker slow. \emph{Authenticated encryption} (AEAD) such as AES-GCM encrypts the data and computes an authentication tag over the ciphertext and some \emph{associated data} that is sent in clear; without the key, nobody can change the datagram and produce a valid tag. AES-GCM needs a \emph{nonce} that is never repeated with the same key.
+
+% =========================================================================
+\section{System Architecture and Implementation}
+% =========================================================================
+
+The chat is one program, \texttt{chat.py}; Table~\ref{tab:files} lists the files.
+
+\begin{table}[H]
+\centering
+\caption{Source files (Python)}
+\label{tab:files}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lrX}
+\toprule
+\textbf{File} & \textbf{Lines} & \textbf{Content} \\
+\midrule
+\texttt{chat.py} & 480 & the whole chat: datagram format and validation, the two sockets, presence, private messages, key derivation and encryption, the log, the console \\
+\texttt{test\_chat.py} & 262 & 14 end-to-end tests: real peers as processes, real UDP \\
+\texttt{requirements.txt} & 1 & \texttt{cryptography} (AES-GCM is not in the standard library) \\
+\texttt{README.md} & -- & install and run instructions, the datagram format \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Architecture Overview}
+
+Every peer has two UDP sockets and two threads (Figure~\ref{fig:arch}).
+
+\begin{itemize}
+    \item The \textbf{group socket} is bound to \texttt{0.0.0.0:PORT}, the port of the chat, with \texttt{SO\_REUSEADDR} and \texttt{SO\_REUSEPORT}, and joined to the multicast group. Every peer, also on the same computer, receives the general channel and the presence messages on it.
+    \item The \textbf{private socket} is bound to \texttt{0.0.0.0:0}: the OS gives it a free port, different for every peer. \emph{Every} datagram of the peer is sent from this socket, so the source endpoint that the others see in \texttt{recvfrom} is unique to the sender. Private messages and the answers to \texttt{hello} are sent back to it.
+    \item The \textbf{main thread} reads the keyboard (\texttt{input}) and runs the commands.
+    \item The \textbf{network thread} waits on both sockets with \texttt{select} (timeout 0.5~s), handles every datagram, sends the heartbeat every 5~s and removes the peers not heard from for 15~s. The table of peers, used by both threads, is protected by a lock.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    sock/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=0.75cm, minimum width=2.3cm},
+    peer/.style={draw, thick, rounded corners=4pt, inner sep=6pt},
+    arr/.style={-{Stealth[length=2mm]}, thick},
+    font=\small]
+    % computer A: Ana and Ion
+    \node[sock, fill=blue!7] (ag) at (0,0) {group socket\\\texttt{0.0.0.0:5000}};
+    \node[sock, fill=red!7, below=0.25cm of ag] (ap) {private socket\\\texttt{0.0.0.0:53600}};
+    \node[peer, fit=(ag)(ap)] (ana) {};
+    \node[font=\small\bfseries, below=1pt of ana] (anaN) {Ana};
+    \node[sock, fill=blue!7] (ig) at (4.6,0) {group socket\\\texttt{0.0.0.0:5000}};
+    \node[sock, fill=red!7, below=0.25cm of ig] (ip) {private socket\\\texttt{0.0.0.0:55125}};
+    \node[peer, fit=(ig)(ip)] (ion) {};
+    \node[font=\small\bfseries, below=1pt of ion] (ionN) {Ion};
+    \node[draw, dashed, rounded corners=6pt, inner sep=6pt, fit=(ana)(ion)(anaN)(ionN)] (A) {};
+    \node[font=\scriptsize, below=1pt of A] {computer A (172.18.14.254)};
+    % computer B: Maria
+    \node[sock, fill=blue!7] (mg) at (9.6,0) {group socket\\\texttt{0.0.0.0:5000}};
+    \node[sock, fill=red!7, below=0.25cm of mg] (mp) {private socket\\\texttt{0.0.0.0:49203}};
+    \node[peer, fit=(mg)(mp)] (maria) {};
+    \node[font=\small\bfseries, below=1pt of maria] (mariaN) {Maria};
+    \node[draw, dashed, rounded corners=6pt, inner sep=6pt, fit=(maria)(mariaN)] (B) {};
+    \node[font=\scriptsize, below=1pt of B] {computer B};
+    % the multicast group and the general message of Maria
+    \node[draw, fill=gray!10, rounded corners=2pt, font=\scriptsize, align=center] (grp) at (5.4,2.9) {multicast group\\\texttt{239.255.42.99:5000}};
+    \draw[arr, blue!60!black] (mp.east) -- ++(0.6,0) |- (grp.east);
+    \node[font=\scriptsize, blue!60!black, align=left, anchor=west] at (11.4,1.6) {1. Maria sends\\one \texttt{msg}};
+    \draw[arr, blue!60!black] (grp.south) ++(-0.4,0) -- (ag.north);
+    \draw[arr, blue!60!black] (grp.south) ++(-0.2,0) -- (ig.north);
+    \draw[arr, blue!60!black] (grp.south) ++(0.2,0) -- (mg.north);
+    \node[font=\scriptsize, blue!60!black, align=right, anchor=east] at ([xshift=-0.3cm]grp.west) {2. a copy to every group socket,\\Maria's own included};
+    % the private message of Ana to Ion
+    \draw[arr, red!70!black] (ap.east) -- (ip.west);
+    \node[font=\scriptsize, red!70!black, above=1pt] at ($(ap.east)!0.5!(ip.west)$) {\texttt{/msg Ion}};
+    \node[font=\scriptsize, red!70!black, below=1pt, align=center] at ($(ap.east)!0.5!(ip.west)$) {only to\\\texttt{:55125}};
+\end{tikzpicture}
+\caption{Two sockets per peer. A general message is one datagram to the group, copied to the group socket of every peer, on every computer. A private message is one datagram to the private socket of its receiver: Ana and Ion share the computer and the port 5000, but only Ion has the port 55125.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{The Datagrams}
+One message is one datagram, and one datagram is one JSON object in UTF-8 (Table~\ref{tab:format}). Every datagram carries \texttt{v} (the version, 1), \texttt{type}, \texttt{id} (16 random hex digits chosen when the peer starts) and \texttt{name} (the sender). There is no delimiter and no length prefix: the datagram boundary is the message boundary.
+
+\begin{table}[H]
+\centering
+\caption{The kinds of datagrams}
+\label{tab:format}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lllX}
+\toprule
+\textbf{\texttt{type}} & \textbf{Sent to} & \textbf{Extra fields} & \textbf{Meaning} \\
+\midrule
+\texttt{hello} & group & & I want to join with this name \\
+\texttt{here} & sender of \texttt{hello}; group & & I am online (answer to \texttt{hello}; heartbeat every 5 s) \\
+\texttt{taken} & sender of \texttt{hello} & & your name is already used \\
+\texttt{join} & group & & I have joined \\
+\texttt{bye} & group & & I am leaving \\
+\texttt{msg} & group & \texttt{seq}, \texttt{text} & a message of the general channel \\
+\texttt{priv} & the receiver only & \texttt{to}, \texttt{nonce}, \texttt{ct} & a private message: base64 nonce and AES-GCM ciphertext with its tag \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[style=log]
+{"v":1,"type":"msg","id":"9f2c41d07a3b8e65","name":"Ana","seq":3,"text":"hello everyone"}
+{"v":1,"type":"priv","id":"9f2c41d07a3b8e65","name":"Ana","to":"Ion","nonce":"...","ct":"..."}
+\end{lstlisting}
+
+Every received datagram goes through \texttt{decode()}: at most 4\,096 bytes, valid UTF-8, a JSON object, \texttt{v == 1}, a known \texttt{type}, every field present with the right type, a valid name (1--20 letters, digits, \texttt{\_ . -}, no spaces) and a text of at most 500 characters. Anything else raises \texttt{BadDatagram}, which is logged as \texttt{DROP} with the reason; no other exception can come out of it, so the chat never crashes because of a datagram.
+
+\subsection{Task 1: The General Channel}
+The group socket is the only socket bound to the port of the chat:
+
+\begin{lstlisting}[language=Python]
+def open_group_socket(self, group, broadcast):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # Several peers on one computer bind the same port: allow it.
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, "SO_REUSEPORT"):   # macOS, Linux (not Windows)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    s.bind(("0.0.0.0", self.port))       # all the addresses of the computer
+    if not broadcast:
+        # join the multicast group on the chosen interface (0.0.0.0 = let the OS pick)
+        membership = struct.pack("4s4s", socket.inet_aton(group),
+                                 socket.inet_aton(self.iface))
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+    return s
+\end{lstlisting}
+
+The private socket, which sends, sets \texttt{IP\_MULTICAST\_TTL = 1} (the datagrams never leave the local network), \texttt{IP\_MULTICAST\_LOOP = 1} (the peers on the sending computer, the author included, receive them too) and \texttt{SO\_BROADCAST} (for the \texttt{-{}-broadcast} mode). A line typed by the user is sent once, to the group, and is \emph{not} printed when it is sent: every peer, the author included, prints it when it arrives from the group. The author recognises its own message by the \texttt{id}; the pair (\texttt{id}, \texttt{seq}) of the last 1\,000 messages is remembered, so a message received twice is still shown once.
+
+The console prints the messages of the others as soon as they arrive, even while the user is typing: \texttt{show()} erases the current line (\verb|\r\033[K|), prints the message and writes the prompt and the half-typed line again (\texttt{readline.get\_line\_buffer()}).
+
+\subsection{Task 2: Who Is Online}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    arr/.style={-{Stealth[length=2mm]}, thick},
+    lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+    \node[font=\small\bfseries] at (0,0) {Maria (new)};
+    \node[font=\small\bfseries] at (5,0) {Ana};
+    \node[font=\small\bfseries] at (10,0) {Ion};
+    \foreach \x in {0,5,10} \draw[gray] (\x,-0.3) -- (\x,-7.4);
+    % hello to the group: reaches Ana and Ion
+    \draw[arr] (0,-0.9) -- node[lab, above] {\texttt{hello} (group)} (5,-0.9);
+    \draw[arr] (0,-1.15) -- (10,-1.15);
+    % the answers, by unicast, at once
+    \draw[arr, red!70!black] (5,-1.8) -- node[lab, above] {\texttt{here} (unicast, at once)} (0,-1.8);
+    \draw[arr, red!70!black] (10,-2.05) -- (0,-2.05);
+    \draw[thick] (-0.3,-0.9) -- (-0.3,-3.0) node[midway, left, font=\scriptsize, align=right] {waits\\1 s};
+    % join
+    \draw[arr] (0,-3.0) -- node[lab, above] {\texttt{join} (group)} (5,-3.0);
+    \draw[arr] (0,-3.25) -- (10,-3.25);
+    \node[font=\scriptsize, anchor=north west] at (5.1,-3.3) {``* Maria joined the chat''};
+    % heartbeats
+    \draw[arr, dashed] (0,-4.4) -- node[lab, above] {\texttt{here} every 5 s (group)} (5,-4.4);
+    \draw[arr, dashed] (10,-4.65) -- (0,-4.65);
+    % bye
+    \draw[arr] (0,-5.6) -- node[lab, above] {\texttt{bye} on \texttt{/quit} (group)} (5,-5.6);
+    \draw[arr] (0,-5.85) -- (10,-5.85);
+    \node[font=\scriptsize, anchor=north west] at (5.1,-5.9) {``* Maria left the chat''};
+    \node[font=\scriptsize, anchor=west, fill=white, inner sep=1pt] at (0.15,-6.95) {if Maria is killed: no \texttt{bye}; the others remove her 15 s after her last datagram};
+\end{tikzpicture}
+\caption{Joining, staying and leaving. A peer whose name is already used gets \texttt{taken} instead of \texttt{here}, prints an error and exits without sending \texttt{join}.}
+\label{fig:join}
+\end{figure}
+
+When a peer starts, it sends \texttt{hello} to the group and waits one second. Every peer already in the chat answers at once with \texttt{here}, sent by unicast to the endpoint the \texttt{hello} came from, or with \texttt{taken} if it has the same name. When two peers ask for the same name at the same moment, neither has joined yet: the one with the smaller \texttt{id} keeps the name.
+
+\begin{lstlisting}[language=Python]
+def on_hello(self, message, sender, private):
+    name = message["name"]
+    if name == self.name:
+        # Two peers want the same name. If we are already in the chat, it is ours.
+        # If we are both still checking, the smaller id keeps it.
+        if self.joined or self.id < message["id"]:
+            self.send("taken", sender)
+        else:
+            self.taken_by = sender
+        return
+    if self.joined:
+        self.send("here", sender)  # answer at once, straight to the new peer
+\end{lstlisting}
+
+After the second, if nobody answered \texttt{taken}, the peer sends \texttt{join} and prints the list of the peers that answered; the others add it and print ``* Maria joined the chat''. Any datagram from a peer refreshes its \texttt{last\_seen}. The network thread does the timers:
+
+\begin{lstlisting}[language=Python]
+def timers(self):
+    now = time.monotonic()
+    if now >= self.next_heartbeat:
+        self.next_heartbeat = now + HEARTBEAT_EVERY
+        self.send("here", self.channel)
+    gone = []
+    with self.lock:
+        for name, peer in list(self.peers.items()):
+            if now - peer.last_seen > GONE_AFTER:
+                del self.peers[name]
+                gone.append(name)
+    for name in gone:
+        self.show("* " + name + " left the chat (not heard for %d s)" % GONE_AFTER)
+\end{lstlisting}
+
+\subsection{Task 3: Private Messages}
+\texttt{/msg Ion text} looks up Ion's endpoint --- the source address of Ion's datagrams, i.e.\ Ion's private socket --- and sends one datagram there. If nobody called Ion is online, the user gets ``! Ion is not online''. The receiver accepts a \texttt{priv} datagram only on its private socket and only if \texttt{to} is its own name; anything else is dropped as ``private message not for us''.
+
+\subsection{Task 4: Secure Private Messages}
+The passphrase is the third command-line parameter. Every peer derives the same 256-bit key from it once, at start:
+\[
+K = \mathrm{PBKDF2\text{-}HMAC\text{-}SHA256}(\text{passphrase},\ \texttt{"lan-chat-lab3/port="} \,\|\, \text{port},\ 200\,000,\ 32\text{ bytes})
+\]
+Every private message is encrypted with AES-256-GCM, with a fresh random 12-byte nonce and the names of the sender and the receiver as associated data:
+
+\begin{lstlisting}[language=Python]
+def encrypt(aes, sender, receiver, text):
+    nonce = os.urandom(12)  # 96 random bits, a new one for every message
+    ct = aes.encrypt(nonce, text.encode("utf-8"), associated_data(sender, receiver))
+    return base64.b64encode(nonce).decode(), base64.b64encode(ct).decode()
+\end{lstlisting}
+
+The associated data is \texttt{"priv|Ana|Ion"}: it is not encrypted, but it is covered by the tag, so the names in the datagram cannot be changed. When the tag does not match --- another passphrase, or a changed datagram --- \texttt{decrypt} raises \texttt{InvalidTag}, and the datagram is dropped and logged as ``cannot decrypt''. The general channel is not encrypted.
+
+\subsection{The Log}
+Every peer writes \texttt{chat-NAME.log}, with a line for every datagram it sends, receives or drops: the time with milliseconds, the action, the endpoint, the kind of message, the size and, for a drop, the reason. Texts are never written to the log.
+
+% =========================================================================
+\section{Experimental Results}
+% =========================================================================
+
+\subsection{Functional Scenario}
+Three peers were started on the same computer with port 5000 and the passphrase \texttt{"blue horse"}: Ana, then Ion, then Maria. Maria typed \texttt{hello everyone} and \texttt{/msg Ion see you at five} and quit; then Ion typed \texttt{/msg Ghost hi}. Ion's output:
+
+\begin{lstlisting}[style=log]
+* you joined the chat as Ion (port 5000)
+online: 2
+  Ion                  (you, private port 55125)
+  Ana                  172.18.14.254:53600
+* Maria joined the chat
+[general] Maria: hello everyone
+[private] Maria: see you at five
+* Maria left the chat
+! Ghost is not online (see /users)
+* Ana left the chat
+* you left the chat
+\end{lstlisting}
+
+Ana's output --- she sees the general message, but not the private one:
+
+\begin{lstlisting}[style=log]
+* you joined the chat as Ana (port 5000)
+online: 1
+  Ana                  (you, private port 53600)
+* Ion joined the chat
+* Maria joined the chat
+[general] Maria: hello everyone
+* Maria left the chat
+* you left the chat
+\end{lstlisting}
+
+Datagrams that are not messages of the chat were sent to the port of the chat; the peers kept working and logged every one of them:
+
+\begin{lstlisting}[style=log]
+2026-11-30 13:25:01.048 SEND 239.255.42.99:36520   join    58 B
+2026-11-30 13:25:01.050 DROP 172.18.14.254:51341   ?      100 B  not JSON
+2026-11-30 13:25:01.050 DROP 172.18.14.254:51341   ?        2 B  not our format
+2026-11-30 13:25:01.051 DROP 172.18.14.254:51341   ?      658 B  text too long
+2026-11-30 13:25:01.051 DROP 172.18.14.254:51341   ?     5000 B  too long
+2026-11-30 13:25:01.051 DROP 172.18.14.254:51341   ?       61 B  bad name
+2026-11-30 13:25:01.557 RECV 172.18.14.254:49203   msg     86 B
+\end{lstlisting}
+
+The broadcast mode was checked the same way with \texttt{-{}-broadcast 255.255.255.255} and with the directed broadcast of the subnet, \texttt{-{}-broadcast 172.18.15.255}: general and private messages worked in both. In a pseudo-terminal, a message that arrived while a line was half typed was printed above it, and the half-typed line stayed on screen and was sent complete after Enter.
+
+\subsection{Automated Tests}
+\texttt{test\_chat.py} starts real peers as separate processes on a fresh port, types into their standard input and reads what they print and what they log. All 14 tests pass in about 57~s; one of them waits for the 15~s timeout (Table~\ref{tab:tests}).
+
+\begin{table}[H]
+\centering
+\caption{End-to-end tests}
+\label{tab:tests}
+\vspace{2mm}
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Group} & \textbf{What is checked} \\
+\midrule
+Task 1 (3) & a message of Ana reaches Ana, Ion and Maria, and Ana sees it exactly once; a line of 501 characters is refused and nobody receives it; Romanian letters and emoji arrive intact \\
+Task 2 (5) & a new peer knows the two others in less than 2.5 s from its start; the others see the join and the \texttt{/quit}, and \texttt{/users} counts them; a second ``Ana'' gets ``already used'' and exits with code 1; two ``Dan'' started at the same moment: exactly one stays; a peer killed with \texttt{SIGKILL} is removed after the timeout \\
+Task 3 (2) & a private message reaches Ion and not Maria, whose log has no \texttt{priv} datagram at all; a message to a name that is not online gets an error \\
+Task 4 (2) & a peer with another passphrase receives the datagram but cannot decrypt it (``cannot decrypt'' in its log), and the text is not in any log; a forged \texttt{priv} datagram with a random ciphertext is dropped \\
+Robustness (2) & random bytes, \texttt{\{\}}, a JSON array, missing fields, a text of 600 characters, 5\,000 bytes, invalid UTF-8 and a name with a space: all dropped and logged with their reason, and the chat still works; the log has a \texttt{SEND} and a \texttt{RECV} line per datagram \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[style=log]
+test_changed_ciphertext_is_dropped (test_chat.ChatTest) ... ok
+test_garbage_is_dropped_and_logged (test_chat.ChatTest) ... ok
+test_general_channel_reaches_everybody_once (test_chat.ChatTest) ... ok
+test_killed_peer_is_gone_after_15_seconds (test_chat.ChatTest) ... ok
+test_log_has_a_line_per_datagram (test_chat.ChatTest) ... ok
+test_message_longer_than_500_is_refused (test_chat.ChatTest) ... ok
+test_name_in_use_is_refused (test_chat.ChatTest) ... ok
+test_new_peer_sees_who_is_online_within_a_second (test_chat.ChatTest) ... ok
+test_others_see_join_and_quit (test_chat.ChatTest) ... ok
+test_private_message_is_encrypted_and_other_key_cannot_read (test_chat.ChatTest) ... ok
+test_private_message_reaches_only_its_receiver (test_chat.ChatTest) ... ok
+test_private_message_to_nobody (test_chat.ChatTest) ... ok
+test_same_name_at_the_same_moment (test_chat.ChatTest) ... ok
+test_unicode_message (test_chat.ChatTest) ... ok
+----------------------------------------------------------------------
+Ran 14 tests in 57.140s
+OK
+\end{lstlisting}
+
+\subsection{Datagram Sizes}
+The largest datagrams the chat can send were measured with \texttt{chat.encode} and \texttt{chat.encrypt}, for a text of 500 characters and a name of 19 characters (Table~\ref{tab:sizes}). A \texttt{here} heartbeat is 58 bytes. Deriving the key with 200\,000 iterations of PBKDF2 took 49~ms, once, at start.
+
+\begin{table}[H]
+\centering
+\caption{The size of a datagram with 500 characters of text}
+\label{tab:sizes}
+\vspace{2mm}
+\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{500 characters of} & \textbf{general (\texttt{msg})} & \textbf{private (\texttt{priv})} \\
+\midrule
+ASCII (\texttt{a}, 1 byte in UTF-8) & 596 B & 824 B \\
+Romanian letters (\texttt{ș}, 2 bytes) & 1\,096 B & 1\,492 B \\
+emoji (4 bytes) & 2\,096 B & 2\,824 B \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A private message is about 40\% larger than a general one: 16 bytes of tag, 12 of nonce, and base64, which writes 3 bytes as 4 characters. With 500 ASCII characters both stay in one Ethernet frame (at most 1\,472 bytes of UDP data); only texts with many 2- or 4-byte characters are fragmented by IP. To see what a much longer message would do, datagrams of growing size were sent on this computer:
+
+\begin{lstlisting}[style=log]
+1472 bytes   ok
+9216 bytes   ok
+9217 bytes   [Errno 40] Message too long      (macOS: net.inet.udp.maxdgram = 9216)
+65507 bytes  [Errno 40] Message too long
+100000 bytes [Errno 40] Message too long
+\end{lstlisting}
+
+\subsection{Two Computers}
+The peers do not depend on the computer they run on: they bind to \texttt{0.0.0.0} and use the multicast group with TTL 1, so the same commands work on several computers of one local network. For the defense, at least three peers are run on at least two computers connected to the same network --- a phone hotspot if the Wi-Fi of the university does not let multicast or broadcast pass between clients. If a computer has several interfaces (Wi-Fi and a VPN, for example), \texttt{-{}-iface <its IP>} selects the one used for the group; \texttt{-{}-broadcast <subnet>.255} is the fallback when multicast is blocked. The firewall must let Python receive UDP.
+
+% =========================================================================
+\section{Questions for the Defense}
+% =========================================================================
+
+\subsection{Task 1: The General Channel}
+
+\paragraph{1. Why is the socket bound to all the addresses of the computer (0.0.0.0), and not to its IP address or to 127.0.0.1?}
+A general message is addressed to the multicast group (or to a broadcast address), not to the IP of the computer. A socket bound to \texttt{192.168.1.20} accepts only datagrams whose destination is \texttt{192.168.1.20}, so it would not receive the group traffic. \texttt{127.0.0.1} exists only inside the computer: nothing from the network reaches it. \texttt{0.0.0.0} means ``any address of this computer'': it receives unicast, broadcast and multicast datagrams for the port, on every network card, and it keeps working when DHCP gives the computer another IP.
+
+\paragraph{2. How can several peers on the same computer bind the same port? Which of them receive a message of the general channel?}
+Each peer sets \texttt{SO\_REUSEADDR} (and \texttt{SO\_REUSEPORT} on macOS and Linux) before \texttt{bind}; without it, the second \texttt{bind} fails with \emph{Address already in use}. For multicast and broadcast datagrams the kernel gives a copy to \emph{every} socket bound to the port, so all the peers receive the general channel. A unicast datagram to the shared port would reach only one of them --- that is why private messages use a second socket.
+
+\paragraph{3. Your own message comes back to you. How does your chat recognise it?}
+Every peer chooses a random 64-bit \texttt{id} at start (\texttt{os.urandom(8)}) and puts it in every datagram. Presence datagrams with its own \texttt{id} are ignored. A general message is not printed when it is sent, but when it comes back from the group (\texttt{IP\_MULTICAST\_LOOP = 1}), so the author sees it exactly once, in the same order as the others; the pairs (\texttt{id}, \texttt{seq}) already shown are remembered, so a datagram received twice is shown once. The name or the source IP would not be enough: several peers can share an IP.
+
+\paragraph{4. Why at most 500 characters? What would happen to a message of 100\,000 characters?}
+500 characters keep every message in one small datagram: 596 bytes in ASCII, at most 2\,824 bytes for a private message of emoji (Table~\ref{tab:sizes}) --- far below the UDP limit and below the 4\,096 bytes the receivers accept --- and ordinary text fits in one Ethernet frame without IP fragmentation. 100\,000 characters are at least 100\,000 bytes, more than a UDP datagram can hold (65\,507 bytes of data over IPv4): \texttt{sendto} fails with \texttt{EMSGSIZE}, ``Message too long''; on macOS already above 9\,216 bytes. Splitting it into many datagrams would need numbering, reassembly and retransmission --- rebuilding TCP. The chat refuses a line over 500 characters before sending it, and the receivers drop a datagram over 4\,096 bytes as ``too long''.
+
+\subsection{Task 2: Who Is Online}
+
+\paragraph{1. How does a new peer learn who is already online, and how long does it take?}
+It sends \texttt{hello} to the group. Every peer already in the chat answers at once with \texttt{here}, by unicast, to the endpoint the \texttt{hello} came from. The new peer collects the answers for one second, then sends \texttt{join} and prints the list. On a local network the answers arrive within milliseconds; the new peer waits the whole second because it cannot know how many peers there are, nor whether somebody will answer \texttt{taken}. A peer whose answer was lost is learned from its next heartbeat, within 5~s.
+
+\paragraph{2. The process of a peer is killed. How and when do the others notice? Why can they not notice it at once, as a TCP server notices a closed connection?}
+A killed peer sends no \texttt{bye}; its heartbeats stop. The network thread of every other peer removes a peer it has not heard from for 15~s and checks it at least every 0.5~s. The last heartbeat came 0--5~s before the kill, so the others notice 10--15.5~s after it. UDP has no connection: the kernels keep no state about the other side, so when the process dies its operating system sends nothing to anybody. With TCP the operating system of the killed process closes its connections and sends a FIN (or a RST), so the server's \texttt{recv} returns at once. With UDP, a dead peer, a lost datagram and a slow network all look like silence; only a timeout can decide.
+
+\paragraph{3. Two peers start with the same name at the same moment. What happens?}
+Both send \texttt{hello}; neither has joined yet, so the peers already in the chat see no conflict. Each of the two receives the other's \texttt{hello} with its own name: the one with the smaller \texttt{id} keeps the name and answers \texttt{taken}; the one with the bigger \texttt{id} gives up as soon as it sees the other's \texttt{hello} (or the \texttt{taken}), prints ``the name \ldots{} is already used'' and exits. Exactly one of them joins (test \texttt{test\_same\_name\_at\_the\_same\_moment}). If a \texttt{hello} were lost, both could join; the chat would then send private messages for that name to the endpoint it heard from last.
+
+\subsection{Task 3: Private Messages}
+
+\paragraph{1. Several peers on one computer share the port of the chat. How does a private message reach the right one?}
+It is not sent to the shared port. Every peer has its own private socket bound to \texttt{0.0.0.0:0}, so the operating system gives each one a different port, and every datagram of a peer is sent from that socket. The others learn its endpoint (IP and private port) from \texttt{recvfrom}; \texttt{/users} shows it. A private message is one \texttt{sendto} to that endpoint, and only one socket has that port.
+
+\paragraph{2. Why is a private message not sent to everybody, with the name of its receiver inside?}
+Then every peer would receive it, and ``do not show it'' would be only a promise of the other programs: a modified chat, or Wireshark on any computer of the network, would read it. It would also cost every peer a datagram for nothing. Sent by unicast, the other peers never receive it --- the test checks that Maria's log has no \texttt{priv} datagram. It still crosses the network, where somebody can capture it; that is what Task~4 is for.
+
+\paragraph{3. What happens to a private message sent to a peer that left a second ago?}
+If it left with \texttt{/quit}, its \texttt{bye} has already removed it, and the user gets ``not online''. If it was killed, it stays in the list for up to 15~s: the datagram is sent to a port where nobody listens, and the receiving computer drops it (it may answer with an ICMP ``port unreachable'', which an unconnected UDP socket ignores; on Windows \texttt{recvfrom} reports it as an error, which the chat catches). The sender gets no error: the message is lost silently.
+
+\paragraph{4. UDP can lose a private message. How could the sender know that it arrived, and what would it do when it did not?}
+With acknowledgements. Each private message gets a number; the receiver answers with \texttt{ack} and that number, by unicast, to the sender; the sender keeps the message until the \texttt{ack} arrives, sends it again after a timeout (e.g.\ 500~ms), and after a few attempts tells the user that it was not delivered. The receiver remembers the numbers it has shown, so a message sent again because its \texttt{ack} was lost is not shown twice. This is not implemented: the lab does not require it.
+
+\subsection{Task 4: Secure Private Messages}
+
+\paragraph{1. Why is the key derived with a key-derivation function, and not taken from the bytes of the passphrase?}
+AES-256 needs exactly 32 bytes that look random; a passphrase has any length and is made of a few printable characters, far from 256 random bits. A key-derivation function turns any passphrase into 32 uniformly distributed bytes. PBKDF2 with 200\,000 iterations is also slow on purpose (49~ms here): somebody who captured datagrams and tries passphrases from a dictionary pays 200\,000 HMACs per guess instead of one. The salt (\texttt{"lan-chat-lab3/port="} and the port) must be the same for every peer, because the peers exchange nothing before they share the key.
+
+\paragraph{2. Which algorithm encrypts your messages? Why must its nonce (or IV) never be used twice with the same key, and where do yours come from?}
+AES-256-GCM, from the \texttt{cryptography} package. GCM is counter mode plus an authentication tag: the ciphertext is the plaintext XOR a keystream computed from the key and the nonce. The same nonce twice with the same key gives the same keystream, so the XOR of the two ciphertexts is the XOR of the two plaintexts --- knowing one reveals the other --- and the authentication key can be computed, which allows forged messages. Our nonces are 12 random bytes from \texttt{os.urandom}, the cryptographic generator of the operating system, a new one for every message, sent in clear in the datagram. With 96 random bits a repetition is negligible for far more messages than a chat sends (the NIST limit is $2^{32}$ messages per key). A counter would start again from zero after a restart, and the peers do not coordinate their counters, so random nonces are the simpler safe choice.
+
+\paragraph{3. Every member of the chat knows the passphrase. Who can read a private message between Ana and Ion? What would be needed so that only the two of them can?}
+Every member: they all have the same key, so Maria can decrypt a datagram between Ana and Ion if she captures it on the Wi-Fi. For only Ana and Ion to read it, they need a key that only the two of them have. Each peer would generate a key pair (for example X25519) and send its public key with \texttt{join}; Ana and Ion would compute a shared secret with Diffie-Hellman and derive their own key from it (HKDF). To stop a member from replacing the public keys (a man in the middle), the public keys must be authenticated --- fingerprints compared in person, or signatures. This is end-to-end encryption as in Signal.
+
+\paragraph{4. Can somebody who does not know the passphrase change an encrypted message without the receiver noticing? What protects against it?}
+No. GCM computes a 128-bit authentication tag over the ciphertext and the associated data (\texttt{"priv|Ana|Ion"}). Changing any bit of the ciphertext, the nonce, the sender or the receiver makes \texttt{decrypt} raise \texttt{InvalidTag}, and the datagram is dropped and logged as ``cannot decrypt'' (test \texttt{test\_changed\_ciphertext\_is\_dropped}); without the key, a valid tag cannot be computed. What GCM alone does not stop is a \emph{replay}: an exact copy of a captured datagram is accepted again. That would need a number or a time in the associated data and a memory of what was received. The general channel is neither encrypted nor authenticated.
+
+% =========================================================================
+\section{Control Questions}
+% =========================================================================
+
+\paragraph{1. Which promises of TCP does UDP not make? Which of them did your chat rebuild, and which did it do without?}
+TCP promises a connection (both sides know that the other is there and when it leaves), reliable delivery with retransmission, order, no duplicates, flow and congestion control, and a byte stream. UDP promises none of these; it keeps only the datagram boundaries and a checksum. The chat rebuilt \emph{knowing who is there and when they leave} (\texttt{hello}, \texttt{here}, \texttt{join}, \texttt{bye}, the heartbeat and the 15~s timeout) and \emph{no duplicates} on the general channel (\texttt{id}, \texttt{seq}); private messages also get integrity against tampering from GCM. It does without retransmission (a lost message is lost), without order (two messages of a peer could arrive swapped, which on a local network is rare), and without flow and congestion control (people type slowly and a datagram is at most 2.8~KB).
+
+\paragraph{2. Why is one sendto always one recvfrom with UDP, while one send is not one receive with TCP? Why did your chat need no delimiter and no length prefix?}
+UDP is message-oriented: one \texttt{sendto} makes one datagram, the receiving kernel keeps it whole in the queue of the socket, and one \texttt{recvfrom} returns exactly one datagram --- never a part of one, never two joined. TCP is a byte stream: the kernels cut and join the bytes into segments as they like (Nagle's algorithm, the MSS, the buffers), so one \texttt{send} can arrive in several \texttt{recv}s, or several \texttt{send}s in one. In the chat the datagram boundary is the message boundary: one JSON object per datagram, and \texttt{json.loads} of what \texttt{recvfrom} returned.
+
+\paragraph{3. How big can a UDP datagram be? Why should it stay below about 1\,400 bytes on a real network?}
+The length field of the UDP header has 16 bits, so a datagram is at most 65\,535 bytes including the 8-byte header: 65\,507 bytes of data over IPv4 (after the 20-byte IP header), 65\,527 over IPv6. Operating systems can allow less: macOS refuses more than 9\,216 bytes by default. An Ethernet frame carries 1\,500 bytes of IP, i.e.\ 1\,472 bytes of UDP data; a bigger datagram is cut into IP fragments. If one fragment is lost the whole datagram is lost, so the loss rate multiplies; many firewalls and NATs drop fragments; and a path can have an MTU below 1\,500 (PPPoE, VPNs, tunnels). About 1\,400 bytes leaves room for those extra headers. The usual messages of the chat are 60--600 bytes.
+
+\paragraph{4. What is the difference between broadcast and multicast? Which one does your chat use for the general channel, and what would change with the other one?}
+A broadcast goes to every host of the subnet: every computer's kernel receives and processes it, even if no chat runs there, and it never crosses a router (and IPv6 has no broadcast). A multicast goes to a group address; only the hosts that joined the group process it, switches with IGMP snooping forward it only to their ports, and it can cross routers if the TTL allows. The chat uses multicast by default, the group \texttt{239.255.42.99} (administratively scoped) with TTL 1, so it never leaves the local network. With \texttt{-{}-broadcast} it uses broadcast: there is no group to join, the sending socket needs \texttt{SO\_BROADCAST}, every host of the subnet receives the traffic, and two chats can be told apart only by their ports. Some Wi-Fi networks let one of the two pass and block the other, so both are available.
+
+\paragraph{5. How many sockets does your chat use? To which address and port is each of them bound, and why?}
+Two. The \emph{group socket} is bound to \texttt{0.0.0.0:PORT} with \texttt{SO\_REUSEADDR}/\texttt{SO\_REUSEPORT} and joined to the group, so that every peer, also several on one computer, receives the general channel and the presence messages. The \emph{private socket} is bound to \texttt{0.0.0.0:0}, a port chosen by the operating system and unique to the peer: it sends every datagram, so its endpoint is the peer's address for the others, and it receives the private messages and the answers to \texttt{hello}, which a shared port could not deliver to the right peer. Both use \texttt{0.0.0.0} so that they work on any network card and with any IP.
+
+\paragraph{6. What does the checksum in the UDP header protect against? Why is it not enough against somebody who changes your datagrams on purpose?}
+The checksum is the 16-bit ones' complement sum of a pseudo-header (source and destination IP, protocol, length), the UDP header and the data. It detects accidental damage --- bits flipped on the way, or a datagram delivered to the wrong address --- and the receiving kernel drops such datagrams. It uses no secret: whoever changes a datagram on purpose simply computes the new checksum. It is also weak (it does not notice, for example, two 16-bit words swapped) and optional over IPv4. Against deliberate changes one needs a message authentication code with a secret key, such as the GCM tag of the private messages.
+
+% =========================================================================
+\section{Conclusions}
+% =========================================================================
+
+A chat for the local network without a server was implemented in Python, using the socket API directly. All four tasks were completed and verified by a functional scenario, 14 end-to-end tests and measurements:
+\begin{enumerate}
+    \item \textbf{The general channel}: one datagram to the multicast group reaches every peer, also several peers on the same computer, thanks to \texttt{SO\_REUSEADDR}/\texttt{SO\_REUSEPORT} and a socket bound to \texttt{0.0.0.0}. The author recognises its own message by a random id and sees it once. Broadcast works as an alternative.
+    \item \textbf{Who is online}: a new peer knows the others within one second from the answers to its \texttt{hello}; names are unique, even when two peers ask for the same name at the same moment. A heartbeat every 5~s and a 15~s timeout replace the connection that UDP does not have: a killed peer disappears 10--15~s after its death.
+    \item \textbf{Private messages}: a second socket on a port chosen by the operating system gives every peer a unique endpoint, so a private message is one datagram that only its receiver gets, even when the peers share a computer and the port of the chat.
+    \item \textbf{Secure private messages}: a key derived with PBKDF2 (200\,000 iterations) and AES-256-GCM with random nonces keep the private messages unreadable and unchangeable for anyone without the passphrase; the members of the chat, who all share the key, could still read each other's messages, which only per-pair keys would prevent.
+\end{enumerate}
+Every datagram is checked before use; random bytes, wrong JSON, missing fields and messages that are too long are dropped and logged, and the chat never stopped because of them.
+
+% =========================================================================
+\section{Source Code and Run Instructions}
+% =========================================================================
+
+The source code is available in the repository:
+\begin{center}
+\url{https://github.com/don09dandidi/PR}
+\end{center}
+
+\subsection{Run Commands}
+Requirements: Python 3.9 or newer and the \texttt{cryptography} package (\texttt{requirements.txt}). Commands are run from the \texttt{lab3} directory.
+
+\begin{lstlisting}[language=bash]
+cd lab3
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# one peer per terminal, on one or more computers: same port, same passphrase
+.venv/bin/python chat.py Ana   5000 "blue horse"
+.venv/bin/python chat.py Ion   5000 "blue horse"
+.venv/bin/python chat.py Maria 5000 "blue horse"
+
+# options
+#   --iface 192.168.1.20         the network card used for multicast
+#   --group 239.1.2.3            another multicast group
+#   --broadcast 192.168.1.255    broadcast instead of multicast
+
+# in the chat:  text  |  /msg name text  |  /users  |  /quit
+
+# tests
+.venv/bin/python -m unittest -v test_chat.py
+\end{lstlisting}
+
+\end{document}
