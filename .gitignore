@@ -38,3 +38,7 @@ lab4/.venv/
 lab4/data-http/
 lab4/data-grpc/
 !lab4/requirements.txt
+
+# Lab 3: virtual env (the chat logs are *.log, already ignored)
+lab3/.venv/
+!lab3/requirements.txt
